@@ -108,6 +108,9 @@
   .me button, .me a.text { padding: 6px 0; }
   select { font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; width: 100%; background: #fff; }
   .empty { margin: auto; color: var(--muted); text-align: center; max-width: 360px; }
+  .entry label { display: block; text-align: left; margin: 8px 0; }
+  .entry input { display: block; width: 100%; box-sizing: border-box; }
+  .entry .err { color: var(--error); }
   /* Phases: the plan of a large app, above the conversation. */
   #phases { flex-shrink: 0; background: var(--surface); border-bottom: 1px solid var(--line); padding: 8px 16px; max-height: 40vh; overflow: auto; }
   #phases[hidden] { display: none; }
@@ -163,8 +166,8 @@
 <body>
 <aside>
   <h1>Dev Studio</h1>
-  <div style="padding: 0 16px 12px"><button id="newBtn" style="width:100%">New app</button></div>
-  <p class="tip trial" id="localTip"><strong>This shared Dev Studio is a trial, for demos.</strong> We may remove it at any time. Build your apps with Docker on your own computer, in the editor you prefer: <a href="https://code.visualstudio.com/download" target="_blank" rel="noopener">VS Code</a> or <a href="https://www.jetbrains.com/webstorm/download/" target="_blank" rel="noopener">WebStorm</a>. <a href="https://www.ambivo.com/documentation/guides/dev-studio#docker" target="_blank" rel="noopener">How to start with Docker</a>. A private Dev Studio for your team only, for a fee, is coming in December 2026.</p>
+  <div style="padding: 0 16px 12px; display: flex; flex-direction: column; gap: 6px"><button id="newBtn" style="width:100%">New app</button><button id="importBtn" class="text" type="button" style="width:100%">Import project</button></div>
+  <p class="tip trial" id="localTip" hidden><strong>This shared Dev Studio is a trial, for demos.</strong> We may remove it at any time. Build your apps with Docker on your own computer, in the editor you prefer: <a href="https://code.visualstudio.com/download" target="_blank" rel="noopener">VS Code</a> or <a href="https://www.jetbrains.com/webstorm/download/" target="_blank" rel="noopener">WebStorm</a>. <a href="https://www.ambivo.com/documentation/guides/dev-studio#docker" target="_blank" rel="noopener">How to start with Docker</a>. A private Dev Studio for your team only, for a fee, is coming in December 2026.</p>
   <div class="setup" id="setup" hidden></div>
   <ul id="list"></ul>
   <div class="me" id="me" hidden>
@@ -318,6 +321,21 @@
   </form>
 </dialog>
 
+<dialog class="am wide" id="marketDialog">
+  <form method="dialog" id="marketForm">
+    <h3>Publish to the marketplace</h3>
+    <p>Admins of any company on this Ambivo can find the app and install it themselves. Ambivo approves each version first. You can publish only a version Ambivo reviewed and certified.</p>
+    <div id="marketLists"></div>
+    <label>Name <input name="name" maxlength="80" required /></label>
+    <label>Summary, one line <input name="summary" maxlength="200" required /></label>
+    <label>Description <textarea name="description" rows="5" maxlength="5000" required></textarea></label>
+    <label>Version <input name="version" maxlength="60" required placeholder="1.2.0" /></label>
+    <label>Screenshots, optional. One link per line, each starting with https://. Up to 8. <textarea name="screenshots" rows="2"></textarea></label>
+    <div class="err" id="marketErr" role="alert"></div>
+    <div class="row"><button type="button" class="text" id="marketClose">Close</button><button id="marketGo">Publish</button></div>
+  </form>
+</dialog>
+
 <dialog class="am wide" id="jobsDialog">
   <form method="dialog" id="jobsForm">
     <h3 id="jobsHeading">Jobs</h3>
@@ -340,6 +358,37 @@
     <div class="row"><button type="button" class="text" id="shareClose">Close</button><button type="button" class="text" id="shareOff" hidden>Turn off the link</button><button id="shareGo">Build and share</button></div>
   </form>
 </dialog>
+
+<template id="importTpl">
+  <form class="new">
+    <h2 style="margin:0">Import project</h2>
+    <p style="margin:0"><small>Bring an app into this Dev Studio. It becomes a new project of yours here.</small></p>
+    <label>Zip file
+      <input name="zip" type="file" accept=".zip,application/zip" required />
+    </label>
+    <div id="importHelp">
+      <strong style="font-size:14px">Bring an app into this Dev Studio</strong>
+      <ol class="importSteps" style="margin:4px 0;padding-left:20px">
+        <li><small>Get the app as a .zip file. In a Dev Studio, open the app and press Download. On GitHub, choose Code, then Download ZIP.</small></li>
+        <li><small>Here, press Import project and choose that file.</small></li>
+        <li id="importLinkStep"><small>Files over 50 MB, up to 500 MB, upload through a private link. The link works for 1 hour.</small></li>
+        <li><small>Open the imported app. Submit it for review, then install it in each company.</small></li>
+      </ol>
+      <p id="importLinkCleanup" style="margin:0 0 4px"><small>Dev Studio deletes an uploaded file after the import. Anything left behind is deleted within 2 hours.</small></p>
+      <ul class="importNotes" style="margin:0;padding-left:20px">
+        <li><small>Dev Studio copies the app's screens, data model and scheduled jobs.</small></li>
+        <li><small>Dev Studio leaves out records, chat history and job secrets.</small></li>
+        <li><small>Import only zips that you or your team made.</small></li>
+      </ul>
+    </div>
+    <label>App name (optional)
+      <small>Leave it empty to use the file name.</small>
+      <input name="name" maxlength="60" placeholder="Stock Room" />
+    </label>
+    <div><button>Import</button></div>
+    <div class="error" id="importErr"></div>
+  </form>
+</template>
 
 <template id="newTpl">
   <form class="new">
@@ -387,7 +436,9 @@ async function api(path, opts = {}) {
     // A page left open past the sign-in's end: say so at once, not as one more failed button.
     if (body?.sessionEnded && me) { me = null; showSignInPage(true); }
     const e = new Error(body?.error || `Something went wrong (${res.status}).`);
-    e.needKey = !!body?.needKey; e.provider = body?.provider || 'claude'; e.signIn = !!body?.signIn; e.canApply = !!body?.canApply; e.files = body?.files; e.restart = !!body?.restart; e.log = body?.log;
+    e.needKey = !!body?.needKey; e.provider = body?.provider || 'claude'; e.signIn = !!body?.signIn; e.canApply = !!body?.canApply;
+    // /api/me signed out: which ways in this Dev Studio offers ({ github, ambivo }).
+    e.ways = body?.signIn && typeof body.signIn === 'object' ? body.signIn : null; e.trialNotice = !!body?.trialNotice; e.connectGitHub = !!body?.connectGitHub; e.files = body?.files; e.restart = !!body?.restart; e.log = body?.log;
     throw e;
   }
   return body;
@@ -494,6 +545,75 @@ function showNew() {
       const { id } = await api('/api/projects', { method: 'POST', body: JSON.stringify(f) }); await loadList(); open(id);
     }
     catch (err) { $('#newErr').textContent = err.message; }
+  };
+}
+
+const IMPORT_MAX = 50 * 1024 * 1024;
+const LINK_MAX = 500 * 1024 * 1024;
+const LINK_EXPIRED = 'The upload link ended after 1 hour. Import the file again.';
+const UPLOAD_STOPPED = 'The upload stopped. Check your connection, then import the file again.';
+const tooLarge = (mb) => `This file is larger than ${mb} MB. Remove large files such as videos from the project, then download it again.`;
+
+/** PUT the file to an upload link, showing progress on the button. Resolves when S3 has it. */
+function putToLink(upload, file, expiresAt, btn) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open(upload.method || 'PUT', upload.url);
+    for (const [k, v] of Object.entries(upload.headers || {})) x.setRequestHeader(k, v);
+    x.upload.onprogress = (ev) => { if (ev.lengthComputable) btn.textContent = `Uploading… ${Math.floor((ev.loaded / ev.total) * 100)}%`; };
+    x.onload = () => {
+      if (x.status >= 200 && x.status < 300) return resolve();
+      // S3 answers 403 "Request has expired" once the hour is over.
+      reject(new Error(/expired/i.test(x.responseText) || Date.now() > expiresAt ? LINK_EXPIRED : UPLOAD_STOPPED));
+    };
+    x.onerror = () => reject(new Error(Date.now() > expiresAt ? LINK_EXPIRED : UPLOAD_STOPPED));
+    x.send(file);
+  });
+}
+
+function showImport() {
+  current = null; source?.close();
+  $('#main').replaceChildren($('#importTpl').content.cloneNode(true));
+  // Upload links need the hosted Dev Studio's storage (/api/me says): without it the limit is 50 MB.
+  if (!me?.importLinks) { $('#importLinkStep').hidden = true; $('#importLinkCleanup').hidden = true; }
+  $('#main form').onsubmit = async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const file = form.elements.namedItem('zip').files[0];
+    const btn = form.querySelector('button');
+    const name = form.elements.namedItem('name').value.trim();
+    $('#importErr').textContent = '';
+    // No key saved yet: ask for it, as the new-app form does, then try again.
+    const withKey = async (fn) => {
+      try { return await fn(); }
+      catch (err) {
+        if (!err.needKey || !(await askForKey(err.provider))) throw err;
+        return fn();
+      }
+    };
+    try {
+      if (!file || !file.size) throw new Error('Choose the zip file to import.');
+      if (!/\.zip$/i.test(file.name)) throw new Error('Choose a .zip file. Download in Dev Studio or Download ZIP on GitHub makes one.');
+      const viaLink = file.size > IMPORT_MAX;
+      if (viaLink && !me?.importLinks) throw new Error(tooLarge(50));
+      if (file.size > LINK_MAX) throw new Error(tooLarge(500));
+      btn.disabled = true; btn.textContent = 'Importing…';
+      let out;
+      if (!viaLink) {
+        const q = new URLSearchParams({ file: file.name, name });
+        out = await withKey(() => api(`/api/projects/import?${q}`, { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file }));
+      } else {
+        const link = await withKey(() => api('/api/projects/import/link', { method: 'POST', body: JSON.stringify({ file: file.name, size: file.size, name }) }));
+        await putToLink(link.upload, file, link.expiresAt, btn);
+        btn.textContent = 'Importing…';
+        out = await api(`/api/projects/import/link/${link.ticket}`, { method: 'POST' });
+      }
+      await loadList(); open(out.id);
+    } catch (err) {
+      // fetch itself failed (the connection dropped): the browser's own words mean nothing here.
+      $('#importErr').textContent = err instanceof TypeError ? UPLOAD_STOPPED : err.message;
+      btn.disabled = false; btn.textContent = 'Import';
+    }
   };
 }
 
@@ -713,7 +833,7 @@ async function open(id) {
   if (seq !== openSeq) return;
   source?.close();
   $('#main').innerHTML = `
-    <header><h2></h2><a class="text" id="preview" target="_blank" rel="noopener">Preview</a><button class="text" id="model">Data model</button><button class="text" id="jobs">Jobs</button><button class="text" id="guide">User guide</button><button class="text" id="limits">Spending limit</button><button class="text" id="dl">Download zip</button><button class="text" id="review">Review</button>${me?.local ? '' : '<button class="text" id="share"></button>'}${me?.mode === 'server' ? '<button class="text" id="deploy">Deploy</button>' : ''}${me?.canPush ? '<button class="text" id="push">Push to GitHub</button>' : ''}<button class="text" id="del">Delete</button></header>
+    <header><h2></h2><a class="text" id="preview" target="_blank" rel="noopener">Preview</a><button class="text" id="model">Data model</button><button class="text" id="jobs">Jobs</button><button class="text" id="guide">User guide</button><button class="text" id="limits">Spending limit</button><button class="text" id="dl">Download zip</button><button class="text" id="review">Review</button>${me?.local ? '' : '<button class="text" id="share"></button>'}${me?.mode === 'server' ? '<button class="text" id="deploy">Deploy</button><button class="text" id="market">Publish</button>' : ''}${me?.canPush ? '<button class="text" id="push">Push to GitHub</button>' : ''}<button class="text" id="del">Delete</button></header>
     <section id="phases" hidden></section>
     ${p.keyed ? '' : `<div class="banner">Dev Studio has no ${KEYS[providerOf(p)].name} for you. You will be asked for it when you send your next message, or <button class="text" id="rekey">Enter it now</button></div>`}
     <div id="log"></div>
@@ -732,6 +852,7 @@ async function open(id) {
   showShareButton();
   $('#share')?.addEventListener('click', () => shareApp(id));
   $('#deploy')?.addEventListener('click', () => deployApp(id));
+  $('#market')?.addEventListener('click', () => marketApp(id));
   $('#review')?.addEventListener('click', () => reviewApp(id));
   $('#rekey')?.addEventListener('click', async () => {
     try { await askForKey(providerOf(p)); } catch (e) { add({ kind: 'error', text: e.message }); }
@@ -1353,6 +1474,58 @@ function deployApp(id) {
       const n = r.objects.length;
       $('#deployLinkNote').textContent = `Send this link to your client's admin. It installs ${n === 1 ? '1 custom object' : `${n} custom objects`}${r.appVersion ? ` from version ${r.appVersion}` : ''}, as the app is now. It works once, until ${fmt(r.exp)}. Copy it now: Dev Studio does not show it again.`;
       $('#deployLinkNote').hidden = false;
+      await load();
+    } catch (e2) { err.textContent = e2.message; }
+    finally { go.disabled = false; }
+  };
+}
+
+// Marketplace: publish a reviewed version, and see whether Ambivo approved it.
+function marketApp(id) {
+  const dlg = $('#marketDialog'), err = $('#marketErr'), go = $('#marketGo'), lists = $('#marketLists'), f = $('#marketForm');
+  const fmt = (t) => (t ? new Date(t > 1e12 ? t : t * 1000).toLocaleString() : '');
+  const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
+  const STATUS = { pending: 'Waiting for approval', approved: 'Approved', rejected: 'Not approved' };
+  async function load() {
+    lists.textContent = '';
+    let st;
+    try { st = await api(`/api/projects/${id}/market`); } catch (e) { err.textContent = e.message; return; }
+    if (st.signIn) lists.append(el('p', 'Sign in to Ambivo in Dev Studio to see the listing and publish.', 'note'));
+    if (st.error) err.textContent = st.error;
+    for (const l of st.listings) {
+      const box = el('div', undefined, 'review');
+      box.append(el('h4', `${l.name}: ${STATUS[l.status] || l.status}`));
+      if (l.version) box.append(el('p', `Admins can install version ${l.version}.`));
+      if (l.pending_version) box.append(el('p', `Version ${l.pending_version} is waiting for approval.`));
+      if (l.status === 'rejected' && l.reject_reason) box.append(el('p', `Why: ${l.reject_reason}`, 'err'));
+      if (l.version) {
+        box.append(el('p', 'Admins install it from Ambivo, or from this link:', 'note'));
+        const row = el('div', undefined, 'share-link');
+        const inp = el('input'); inp.readOnly = true; inp.value = l.installUrl;
+        const copy = el('button', 'Copy', 'text'); copy.type = 'button';
+        copy.onclick = async () => { try { await navigator.clipboard.writeText(inp.value); copy.textContent = 'Copied'; } catch { inp.select(); } };
+        row.append(inp, copy); box.append(row);
+      }
+      if (!f.name.value && l.name) f.name.value = l.name;
+      lists.append(box);
+    }
+    if (st.published?.length) {
+      const ul = el('ul', undefined, 'note');
+      for (const v of st.published) ul.append(el('li', `Version ${v.version} sent ${fmt(v.at)}${v.by ? ` by ${v.by}` : ''}`));
+      lists.append(ul);
+    }
+  }
+  err.textContent = ''; go.disabled = false;
+  dlg.showModal();
+  load();
+  $('#marketClose').onclick = () => dlg.close();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    go.disabled = true; err.textContent = '';
+    const screenshots = f.screenshots.value.split('\n').map((x) => x.trim()).filter(Boolean);
+    try {
+      await api(`/api/projects/${id}/market`, { method: 'POST', body: JSON.stringify({
+        name: f.name.value, summary: f.summary.value, description: f.description.value, version: f.version.value.trim(), screenshots }) });
       await load();
     } catch (e2) { err.textContent = e2.message; }
     finally { go.disabled = false; }
@@ -2010,6 +2183,7 @@ async function pushToGitHub(id) {
   } catch (e) {
     err.textContent = e.message;
     if (e.signIn) err.innerHTML += ' <a href="/auth/login">Sign in</a>';
+    if (e.connectGitHub) err.innerHTML += ' <a href="/auth/login?link=1">Connect GitHub</a>';
     return;
   }
   $('#pushForm').onsubmit = async (e) => {
@@ -2024,6 +2198,7 @@ async function pushToGitHub(id) {
     } catch (e2) {
       text.textContent = '';
       err.textContent = e2.message;
+      if (e2.connectGitHub) err.innerHTML += ' <a href="/auth/login?link=1">Connect GitHub</a>';
       if (e2.files?.length) err.textContent += ' ' + e2.files.map((f) => `${f.path} line ${f.line}`).join(', ');
       go.disabled = false;
     }
@@ -2171,12 +2346,14 @@ function showMe() {
   // Ambivo staff review apps, see use and cost, and manage access in the Partner Program app.
   $('#staffLink').hidden = !me.admin;
   // The trial note is for the hosted Dev Studio. On the maker's own computer, say where the apps are saved.
+  // The server says whether to show it (DEVSTUDIO_TRIAL_NOTICE); a partner's own install turns it off.
   if (me.local) {
     $('#localTip').textContent = 'Your apps are saved in the folder you started Dev Studio from. Each app has its own folder there.';
     $('#localTip').classList.remove('trial');
     $('#localTip').style.padding = '0 16px 12px';
-  } else if (me.mode !== 'server') {
-    $('#localTip').hidden = true;
+    $('#localTip').hidden = false;
+  } else {
+    $('#localTip').hidden = !(me.mode === 'server' && me.trialNotice);
   }
   showAmbivo();
   showSetup(me.setup);
@@ -2191,6 +2368,7 @@ function showSetup(s) {
   box.hidden = false;
   const blocked = !!(s.auth && !s.ready);
   $('#newBtn').disabled = blocked;
+  $('#importBtn').disabled = blocked;
   box.className = 'setup' + (s.auth && s.ready ? ' ok' : '');
   box.replaceChildren();
   const line = (text) => { const p = document.createElement('div'); p.textContent = text; box.append(p); };
@@ -2245,22 +2423,71 @@ $('#ambSignOutBtn').onclick = async () => {
 };
 $('#signOutBtn').onclick = async () => { await api('/auth/logout', { method: 'POST' }); location.reload(); };
 
-function showSignInPage(ended = false, canApply = false) {
+// ways: { github, ambivo } from /api/me. A page whose session ended asks again before showing buttons.
+function showSignInPage(ended = false, canApply = false, ways = null) {
   $('#newBtn').disabled = true;
+  $('#importBtn').disabled = true;
   $('#me').hidden = true; $('#list').replaceChildren();
   if (source) { source.close(); source = null; }
+  if (!ways) {
+    fetch('/api/me').then((r) => r.json()).then((b) => { $('#localTip').hidden = !b?.trialNotice; return b; }).then((b) => showSignInPage(ended, !!b?.canApply, b?.signIn && typeof b.signIn === 'object' ? b.signIn : { github: true, ambivo: false }),
+      () => showSignInPage(ended, canApply, { github: true, ambivo: false }));
+    return;
+  }
   const why = ended ? 'Your Dev Studio sign-in has ended. Sign in again to carry on. Your apps and their work are kept.'
-    : 'Sign in with your GitHub account to build Ambivo apps.';
+    : 'Sign in to build Ambivo apps.';
   // A GitHub account not on the list is taken to a form to ask for access (apply.mjs).
-  const ask = canApply && !ended ? '<p>New to Dev Studio? Sign in with GitHub first. Then you can ask for access.</p>' : '';
-  $('#main').innerHTML = `<div class="empty"><h2>Dev Studio</h2><p>${why}</p><p><button id="ghSignIn">Sign in with GitHub</button></p>${ask}</div>`;
-  $('#ghSignIn').onclick = () => { location.href = '/auth/login'; };
+  const ask = canApply && !ended && ways.github ? '<p>New to Dev Studio? Sign in with GitHub first. Then you can ask for access.</p>' : '';
+  const form = ways.ambivo ? `<form id="entryForm" class="entry">
+      <label>Email <input id="entryEmail" type="email" autocomplete="username" maxlength="100" required /></label>
+      <label>Password <input id="entryPassword" type="password" autocomplete="current-password" maxlength="128" required /></label>
+      <label id="entryCodeRow" hidden>Sign-in code <input id="entryCode" inputmode="numeric" autocomplete="one-time-code" maxlength="8" /></label>
+      <p id="entryText"></p>
+      <p id="entryErr" class="err" role="alert"></p>
+      <p><button id="entryGo" type="submit">Sign in</button></p>
+    </form>` : '';
+  const gh = ways.github ? `<p><button id="ghSignIn" type="button"${ways.ambivo ? ' class="text"' : ''}>Sign in with GitHub</button></p>` : '';
+  $('#main').innerHTML = `<div class="empty"><h2>Dev Studio</h2><p>${why}</p>${form}${gh}${ask}</div>`;
+  if (ways.github) $('#ghSignIn').onclick = () => { location.href = '/auth/login'; };
+  if (!ways.ambivo) return;
+  // Email and password first. When Ambivo emails a sign-in code, the same form asks for it.
+  let needCode = false;
+  $('#entryForm').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const go = $('#entryGo'), err = $('#entryErr');
+    err.textContent = ''; go.disabled = true;
+    try {
+      const r = needCode
+        ? await api('/auth/ambivo/code', { method: 'POST', body: JSON.stringify({ code: $('#entryCode').value }) })
+        : await api('/auth/ambivo/start', { method: 'POST', body: JSON.stringify({ email: $('#entryEmail').value, password: $('#entryPassword').value }) });
+      if (r.needCode) {
+        needCode = true;
+        $('#entryPassword').value = '';
+        $('#entryEmail').disabled = true; $('#entryPassword').closest('label').hidden = true; $('#entryPassword').required = false;
+        $('#entryCodeRow').hidden = false; $('#entryCode').required = true; $('#entryCode').focus();
+        $('#entryText').textContent = r.destination ? `We sent a sign-in code to ${r.destination}. Enter it here.` : 'We sent you a sign-in code. Enter it here.';
+        go.textContent = 'Check code';
+      } else if (r.ok) location.reload();
+    } catch (e) {
+      err.textContent = e.message;
+      // The code step has ended. Start again with the email and password.
+      if (e.restart) {
+        needCode = false; $('#entryCode').value = '';
+        $('#entryEmail').disabled = false; $('#entryPassword').closest('label').hidden = false; $('#entryPassword').required = true;
+        $('#entryCodeRow').hidden = true; $('#entryCode').required = false; $('#entryText').textContent = ''; go.textContent = 'Sign in';
+      }
+    } finally { go.disabled = false; }
+  };
 }
 
 $('#newBtn').onclick = showNew;
+$('#importBtn').onclick = showImport;
 (async () => {
   try { me = await api('/api/me'); }
-  catch (e) { if (e.signIn) return showSignInPage(false, e.canApply); throw e; }
+  catch (e) {
+    if (e.signIn) { $('#localTip').hidden = !e.trialNotice; return showSignInPage(false, e.canApply, e.ways || { github: true, ambivo: false }); }
+    throw e;
+  }
   showMe();
   loadList();
 })();

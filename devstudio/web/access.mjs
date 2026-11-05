@@ -9,7 +9,8 @@
 //   remove(id)           -> true
 //   decide(who, floor)   -> { ok, via, gid, gname }  who = { id, login, orgs: [{ id, login }] } from GitHub;
 //                                                      via = the entry id or 'floor', gid/gname = the account matched
-//   stillAllowed(session, floor) -> boolean           for a session already signed in
+//   decideAmbivo(who, opts) -> { ok, via, gid, gname } who = { userid, email } from an Ambivo sign-in
+//   stillAllowed(session, floor, ambivo) -> boolean   for a session already signed in
 //
 // Matching is on GitHub's numeric account id wherever one is known. A login can be renamed, and the
 // old name then registered by someone else; the id stays with the account. Entries get their id from
@@ -17,10 +18,22 @@
 //
 // With `source` (partnersource.mjs, the Partner Program app), the entries come from there instead:
 // list() is the source's last good read, and add, update and remove are refused (409).
+//
+// An Ambivo account signs in with its email and password (app.mjs). Its session uid is "amb-<Ambivo user
+// id>" (a hyphen: the key stores take letters, digits, _ and - only) and its login the email Ambivo
+// returned. `via` says what let it in, checked again on every request:
+//   'email'     DEVSTUDIO_ALLOWED_EMAILS names the email       gid = the uid, gname = the email
+//   'domain'    DEVSTUDIO_ALLOWED_EMAIL_DOMAINS names the      gid = the uid, gname = the domain
+//               email's domain (a private install only). The domain must equal a listed one:
+//               x.antriksh.com and evil-antriksh.com do not match antriksh.com.
+//   <entry id>  an active user entry with that email           gid = the uid, gname = the email
+//               (not on a private install). Partner Program entries carry the work email; local ones
+//               may have none and then never match. A paused user entry for the email refuses.
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { ConflictError } from './objects.mjs';
+import { emailDomain } from './partnersource.mjs';
 
 export const ACCESS_KEY = 'config/access.json';
 export const GITHUB_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -47,6 +60,12 @@ export const names = (item, acct) => (item.id ? item.id === String(acct.id) : it
 
 /** Does an entry name this account? By id once it has one; entries saved before ids by name. */
 const entryNames = (e, acct) => (e.github_id ? String(e.github_id) === String(acct.id) : e.github === lower(acct.login));
+
+/** An Ambivo account's session uid. GitHub ids are numbers, so the two never meet. */
+export const AMBIVO_UID = (userid) => `amb-${userid}`;
+const AMBIVO_USERID = /^[A-Za-z0-9_-]{1,56}$/;
+const isAmbivoSession = (s) => String(s?.uid ?? '').startsWith('amb-');
+const entryHasEmail = (e, email) => e.kind === 'user' && !!e.email && lower(e.email) === email;
 
 export const MANAGED_MESSAGE = 'Access is managed in the Partner Program app. Change it there.';
 
@@ -131,6 +150,19 @@ export function createAccess({ objects = null, dataDir, now = () => Date.now(), 
     return out;
   }
 
+  async function stillAmbivo(s, { emails = [], domains = [], private: priv = false }) {
+    const email = lower(s.login);
+    if (String(s.gid) !== String(s.uid) || !email) return false;
+    if (s.via === 'email') return emails.map(lower).includes(email);
+    if (s.via === 'domain') return !!priv && emailDomain(email) === String(s.gname) && domains.map(lower).includes(String(s.gname));
+    if (priv) return false;
+    const entries = await list().catch(() => null);
+    if (!entries) return false;
+    if (entries.some((x) => x.status === 'paused' && entryHasEmail(x, email))) return false;
+    const e = entries.find((x) => x.id === s.via);
+    return !!e && e.status === 'active' && entryHasEmail(e, email);
+  }
+
   const refuseWhenManaged = () => { if (source) throw new AccessError(MANAGED_MESSAGE, 409); };
 
   return {
@@ -206,12 +238,39 @@ export function createAccess({ objects = null, dataDir, now = () => Date.now(), 
       return { ok: false };
     },
     /**
+     * May this Ambivo account sign in? who = { userid, email } as Ambivo returned them.
+     * opts = { emails, domains, private } from the settings. The email list always wins, as the GitHub
+     * floor does. A private install then checks the domain list and nothing else. Ambivo's own install
+     * checks the access entries by email instead.
+     */
+    async decideAmbivo(who, { emails = [], domains = [], private: priv = false } = {}) {
+      const userid = String(who?.userid ?? '').trim();
+      const email = lower(who?.email);
+      if (!AMBIVO_USERID.test(userid) || !email) return { ok: false };
+      const uid = AMBIVO_UID(userid);
+      const as = (via, gname) => ({ ok: true, via, gid: uid, gname });
+      if (emails.map(lower).includes(email)) return as('email', email);
+      if (priv) {
+        const d = emailDomain(email);
+        return d && domains.map(lower).includes(d) ? as('domain', d) : { ok: false };
+      }
+      // The list unreadable: only the email list signs in, as only the floor does for GitHub.
+      const entries = await list().catch(() => null);
+      if (!entries) return { ok: false };
+      const mine = entries.filter((x) => entryHasEmail(x, email));
+      if (mine.some((x) => x.status === 'paused')) return { ok: false, paused: true };
+      const e = mine.find((x) => x.status === 'active');
+      return e ? as(e.id, email) : { ok: false };
+    },
+    /**
      * For a session already signed in: is the account that let it in still listed and active, and is
      * the user not paused? A session from before accounts were recorded (no gid) signs in again.
      * Org membership is checked at sign-in only; sessions end at sessionMaxDays at the latest.
+     * An Ambivo session is checked against `ambivo` ({ emails, domains, private }), as decideAmbivo decides.
      */
-    async stillAllowed(s, floor = []) {
+    async stillAllowed(s, floor = [], ambivo = {}) {
       if (!s?.via || !s.gid) return false;
+      if (isAmbivoSession(s)) return stillAmbivo(s, ambivo);
       const me = { id: String(s.uid), login: lower(s.login) };
       const entries = await list().catch(() => null);
       if (!entries) return s.via === 'floor' && parseNames(floor).some((f) => names(f, { id: String(s.gid), login: lower(s.gname) }));

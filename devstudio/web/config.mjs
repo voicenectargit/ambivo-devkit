@@ -2,10 +2,15 @@
 // Dev Studio settings, read once from the environment.
 //
 // Laptop mode (DEVSTUDIO_PUBLIC_URL unset): 127.0.0.1, one user, no sign-in, as the prototype always ran.
-// Server mode (DEVSTUDIO_PUBLIC_URL set): GitHub sign-in, projects owned per GitHub user, project
-// containers on an internal network behind the egress proxy. See docs/HOSTING_PLAN.md.
+// Server mode (DEVSTUDIO_PUBLIC_URL set): sign-in with GitHub or with an Ambivo account, projects owned per
+// signed-in person, project containers on an internal network behind the egress proxy. See docs/HOSTING_PLAN.md.
+//
+// A private install (DEVSTUDIO_PRIVATE=on) is a partner's own Dev Studio on its own cluster, for its own
+// people only. It signs people in against its own Ambivo API (never Ambivo's), and the parts that onboard
+// or report to Ambivo are forced off: the Partner Program source, apply, access emails and app review.
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isFreeMail } from './partnersource.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -64,6 +69,12 @@ function partnerProgConfig(env, ambivoApi, region) {
   return out;
 }
 
+/** Ambivo's own API hosts. A private install must sign its people in somewhere else. */
+export const AMBIVO_API_HOSTS = new Set(['ingress.ambivo.com', 'api.ambivo.com', 'goferapi.ambivo.com']);
+
+const isOn = (v) => String(v || '').trim().toLowerCase() === 'on';
+const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+
 export function loadConfig(env = process.env) {
   const publicUrl = String(env.DEVSTUDIO_PUBLIC_URL || '').replace(/\/+$/, '');
   const serverMode = !!publicUrl;
@@ -95,8 +106,27 @@ export function loadConfig(env = process.env) {
       : env.DEVSTUDIO_IDLE_MINUTES === undefined ? 30 : Number(env.DEVSTUDIO_IDLE_MINUTES),
     previewDomain: String(env.DEVSTUDIO_PREVIEW_DOMAIN || '').toLowerCase(),
     proxyUrl: env.DEVSTUDIO_PROXY_URL || '',
+    // Where a project's container reaches the key relay (keyrelay.mjs), as scheme://host[:port]. Empty: the
+    // public URL on a server, http://127.0.0.1:<port> for the local driver, http://host.docker.internal:<port>
+    // for a laptop with Docker.
+    keyRelayUrl: String(env.DEVSTUDIO_KEY_RELAY_URL || '').trim().replace(/\/+$/, ''),
+    // The longest a run's relay token lives, in minutes. Empty: 6 hours.
+    keyRelayMaxMs: Number(env.DEVSTUDIO_KEY_RELAY_MAX_MINUTES || 0) * 60000,
+    // What one run may spend through the key relay when its project sets no phase budget, in US dollars
+    // (the relay's own estimate). Empty: 50.
+    keyRelayRunUsd: Number(env.DEVSTUDIO_KEY_RELAY_RUN_USD || 0),
     network: env.DEVSTUDIO_NETWORK || '',
     allowed: String(env.DEVSTUDIO_ALLOWED_GITHUB || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+    // A partner's own install for its own people (see the top of this file).
+    private: isOn(env.DEVSTUDIO_PRIVATE),
+    // The yellow "shared Dev Studio is a trial" note. On by default, off by default on a private install.
+    // DEVSTUDIO_TRIAL_NOTICE=off hides it on any install, for example a partner's own Dev Studio.
+    trialNotice: env.DEVSTUDIO_TRIAL_NOTICE === undefined || String(env.DEVSTUDIO_TRIAL_NOTICE).trim() === ''
+      ? !isOn(env.DEVSTUDIO_PRIVATE) : isOn(env.DEVSTUDIO_TRIAL_NOTICE),
+    // Who may sign in with an Ambivo account: these emails (any case), and on a private install every
+    // email at these domains (the partner's own, from its definition in the deploy console).
+    allowedEmails: list(env.DEVSTUDIO_ALLOWED_EMAILS).map((s) => s.toLowerCase()),
+    allowedEmailDomains: list(env.DEVSTUDIO_ALLOWED_EMAIL_DOMAINS).map((s) => s.toLowerCase().replace(/\.$/, '')),
     // GitHub logins that see the link to the Partner Program app (/api/me admin). Staff pages live there.
     admins: String(env.DEVSTUDIO_ADMINS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
     kmsKeyId: env.DEVSTUDIO_KMS_KEY_ID || '',
@@ -112,10 +142,19 @@ export function loadConfig(env = process.env) {
     sessionMaxDays: Number(env.DEVSTUDIO_SESSION_MAX_DAYS || 7),
     // Where partners sign in to their Ambivo sandbox (server mode). Tests point it at a fake.
     ambivoApi: env.DEVSTUDIO_AMBIVO_API || 'https://ingress.ambivo.com/',
+    // The Origin sent with an app's /api calls (shares). The API's load balancer must allow it.
+    // A partner cluster's Dev Studio sends one of that cluster's own app hosts.
+    apiOrigin: env.DEVSTUDIO_API_ORIGIN || 'https://apps.ambivo.com',
+    // A partner cluster's domain (<slug>.ambivo.com): its apps and sandbox companies live there, and the
+    // assistant is told so (clusterContext in app.mjs). Empty on Ambivo's own.
+    appsDomain: env.DEVSTUDIO_APPS_DOMAIN || '',
     // App review (review.mjs), hosted only. The key to Ambivo's /app_review/runner routes, and Ambivo's own
     // Claude key for the review agent. Empty: no reviews. Staff decide in the Partner Program app.
-    reviewSecret: env.DEVSTUDIO_APP_REVIEW_SECRET || '',
-    reviewAnthropicKey: env.DEVSTUDIO_REVIEW_ANTHROPIC_KEY || '',
+    // An install whose review secrets were never set holds the SSM placeholder. Read
+    // as set, reviews counted as on, and the runner polled Ambivo once a minute with
+    // the placeholder as its secret, refused every time (a partner cluster's install).
+    reviewSecret: String(env.DEVSTUDIO_APP_REVIEW_SECRET || '') === SECRET_PLACEHOLDER ? '' : (env.DEVSTUDIO_APP_REVIEW_SECRET || ''),
+    reviewAnthropicKey: String(env.DEVSTUDIO_REVIEW_ANTHROPIC_KEY || '') === SECRET_PLACEHOLDER ? '' : (env.DEVSTUDIO_REVIEW_ANTHROPIC_KEY || ''),
     reviewModel: env.DEVSTUDIO_REVIEW_MODEL || 'claude-opus-5-5',
     // The Docker Dev Studio sends apps for review to this hosted Dev Studio.
     reviewHost: env.DEVSTUDIO_REVIEW_HOST || 'https://devstudio.ambivo.com',
@@ -124,26 +163,75 @@ export function loadConfig(env = process.env) {
     github: {
       appId: env.GITHUB_APP_ID || '',
       clientId: env.GITHUB_APP_CLIENT_ID || '',
-      clientSecret: env.GITHUB_APP_CLIENT_SECRET || '',
+      // The SSM placeholder is unset: the server-mode check then names the missing secret
+      // instead of passing and failing later at GitHub's sign-in.
+      clientSecret: String(env.GITHUB_APP_CLIENT_SECRET || '') === SECRET_PLACEHOLDER ? '' : (env.GITHUB_APP_CLIENT_SECRET || ''),
       slug: env.GITHUB_APP_SLUG || '',
-      privateKey: pem(env.GITHUB_APP_PRIVATE_KEY),
+      privateKey: String(env.GITHUB_APP_PRIVATE_KEY || '') === SECRET_PLACEHOLDER ? '' : pem(env.GITHUB_APP_PRIVATE_KEY),
       // Overrides for a fake GitHub in tests and the local end-to-end run. Production uses the defaults.
       api: (env.DEVSTUDIO_GITHUB_API || 'https://api.github.com').replace(/\/+$/, ''),
       web: (env.DEVSTUDIO_GITHUB_WEB || 'https://github.com').replace(/\/+$/, ''),
       browserWeb: (env.DEVSTUDIO_GITHUB_BROWSER_WEB || env.DEVSTUDIO_GITHUB_WEB || 'https://github.com').replace(/\/+$/, ''),
     },
   };
+  if (cfg.keyRelayUrl && !/^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(cfg.keyRelayUrl)) {
+    throw new Error('DEVSTUDIO_KEY_RELAY_URL must be http(s)://host or http(s)://host:port, with no path');
+  }
+  if (!(cfg.keyRelayMaxMs >= 0)) throw new Error('DEVSTUDIO_KEY_RELAY_MAX_MINUTES must be a number of minutes');
+  if (!(cfg.keyRelayRunUsd >= 0)) throw new Error('DEVSTUDIO_KEY_RELAY_RUN_USD must be a number of dollars');
   if (!['docker', 'local'].includes(cfg.driver)) throw new Error(`DEVSTUDIO_DRIVER must be docker or local, not ${cfg.driver}`);
   // The local driver runs every project as this process's own user, with no wall between them: one maker only.
   if (serverMode && cfg.driver === 'local') throw new Error('DEVSTUDIO_DRIVER=local is for one maker on their own computer, not server mode');
   if (!serverMode && cfg.s3Bucket) throw new Error('DEVSTUDIO_S3_BUCKET is for server mode only (set DEVSTUDIO_PUBLIC_URL too)');
+  // GitHub sign-in and pushing need the GitHub App. A private install may run without it.
+  cfg.github.on = !!(cfg.github.clientId && cfg.github.clientSecret);
+  // DEVSTUDIO_GITHUB=off: no GitHub at all, whatever the App settings say. No Sign in with GitHub, no
+  // Connect GitHub, no Push to GitHub; Download zip stays. A private install only: elsewhere GitHub
+  // sign-in is how people get in. Unset or anything else leaves GitHub as the settings above decide.
+  cfg.githubOff = String(env.DEVSTUDIO_GITHUB || '').trim().toLowerCase() === 'off';
+  if (cfg.githubOff) {
+    if (!cfg.private) throw new Error('DEVSTUDIO_GITHUB=off needs DEVSTUDIO_PRIVATE=on');
+    cfg.github.on = false;
+    cfg.allowed = [];
+  }
+  cfg.privateForcedOff = [];
+  // A domain lets in every address there, so it must be one company's own: no free mail.
+  for (const d of cfg.allowedEmailDomains) {
+    if (/[@\s]/.test(d) || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d)) throw new Error(`DEVSTUDIO_ALLOWED_EMAIL_DOMAINS: ${d} is not an email domain. Write it like antriksh.com.`);
+    if (isFreeMail(d)) throw new Error(`DEVSTUDIO_ALLOWED_EMAIL_DOMAINS: ${d} is free mail. Anyone can get an address there. List the company's own domain.`);
+  }
+  if (cfg.private) {
+    let host = '';
+    try { host = new URL(String(env.DEVSTUDIO_AMBIVO_API || '')).hostname.toLowerCase().replace(/\.$/, ''); } catch { /* unset or not a URL */ }
+    if (!host) throw new Error('DEVSTUDIO_PRIVATE=on needs DEVSTUDIO_AMBIVO_API: this cluster\'s own Ambivo API');
+    if (AMBIVO_API_HOSTS.has(host)) throw new Error(`DEVSTUDIO_PRIVATE=on needs this cluster's own Ambivo API in DEVSTUDIO_AMBIVO_API, not ${host}`);
+    // Whatever the other settings say. The names of those that were on go in the startup log line.
+    const off = cfg.privateForcedOff;
+    if (cfg.partnerProg.on) off.push('Partner Program source');
+    if (cfg.partnerProg.apply.on) off.push('apply');
+    if (cfg.partnerProg.notify.on) off.push('access emails');
+    if (cfg.reviewSecret || cfg.reviewAnthropicKey) off.push('app review');
+    cfg.partnerProg.on = false;
+    cfg.partnerProg.apply.on = false;
+    cfg.partnerProg.notify.on = false;
+    cfg.reviewSecret = '';
+    cfg.reviewAnthropicKey = '';
+  }
   if (serverMode) {
     const missing = [];
     if (!cfg.previewDomain) missing.push('DEVSTUDIO_PREVIEW_DOMAIN');
     if (cfg.sessionSecret.length < 32) missing.push('DEVSTUDIO_SESSION_SECRET (32 characters or more)');
-    if (!cfg.allowed.length) missing.push('DEVSTUDIO_ALLOWED_GITHUB');
-    if (!cfg.github.clientId) missing.push('GITHUB_APP_CLIENT_ID');
-    if (!cfg.github.clientSecret) missing.push('GITHUB_APP_CLIENT_SECRET');
+    // A private install lets in listed email domains, emails or GitHub accounts; it needs the GitHub App only
+    // for GitHub accounts. Elsewhere the GitHub floor list and the App are always needed, as before.
+    if (cfg.private) {
+      if (!cfg.allowed.length && !cfg.allowedEmails.length && !cfg.allowedEmailDomains.length) {
+        missing.push('one of DEVSTUDIO_ALLOWED_EMAIL_DOMAINS, DEVSTUDIO_ALLOWED_EMAILS or DEVSTUDIO_ALLOWED_GITHUB');
+      }
+    } else if (!cfg.allowed.length) missing.push('DEVSTUDIO_ALLOWED_GITHUB');
+    if (!cfg.private || cfg.allowed.length) {
+      if (!cfg.github.clientId) missing.push('GITHUB_APP_CLIENT_ID');
+      if (!cfg.github.clientSecret) missing.push('GITHUB_APP_CLIENT_SECRET');
+    }
     if (!cfg.network) missing.push('DEVSTUDIO_NETWORK');
     if (!cfg.proxyUrl) missing.push('DEVSTUDIO_PROXY_URL');
     // A record saved with the local key file opens only on the server that has that file.

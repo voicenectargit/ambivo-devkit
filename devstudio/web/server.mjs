@@ -49,7 +49,12 @@ const ambivoPending = config.serverMode ? createKeyStore({ dataDir: config.data,
 // emailed-code step. Keyed by the link's hash, removed after the install. Same encryption, own purpose.
 const deploySessions = config.serverMode ? createKeyStore({ dataDir: config.data, kms, folder: 'deploy-session', purpose: 'ambivo-deploy', objects }) : null;
 const deployPending = config.serverMode ? createKeyStore({ dataDir: config.data, kms, folder: 'deploy-pending', purpose: 'ambivo-deploy-pending', objects }) : null;
-const github = config.serverMode ? createGitHub(config.github) : null;
+// A private install may run without the GitHub App: nobody signs in with GitHub there, and pushing is off.
+const github = config.serverMode && config.github.on ? createGitHub(config.github) : null;
+if (config.private) {
+  const off = config.privateForcedOff;
+  console.log(`private install: people sign in against ${config.ambivoApi} only; ${off.length ? `forced off: ${off.join(', ')}` : 'Partner Program, apply, access emails and app review are off'}`);
+}
 if (config.serverMode && keys.backend === 'local') console.log('WARNING: DEVSTUDIO_KMS_KEY_ID is empty; Claude keys use a local key file (development only).');
 
 const projectStore = objects ? createObjectProjects({ objects }) : null;
@@ -84,7 +89,8 @@ const server = http.createServer(handler).listen(config.port, config.host, () =>
     ? `Dev Studio (server mode) on ${config.host}:${config.port} for ${config.publicUrl}; keys: ${keys.backend}; state: ${objects ? `s3://${config.s3Bucket}` : config.data}`
     : `Dev Studio on http://localhost:${config.port}${driver.kind === 'local' ? `, projects in ${config.projectsRoot}` : ''}`);
   // In the dev container the browser reaches Dev Studio through Docker, so it needs the link with the secret.
-  if (!config.serverMode && !/^(127\.|localhost$|::1$)/.test(config.host)) console.log(`Open Dev Studio: http://localhost:${config.port}/?token=${accessToken}`);
+  // With the Docker driver too: project containers reach this computer's loopback, so the browser needs the secret.
+  if (!config.serverMode && (driver.kind === 'docker' || !/^(127\.|localhost$|::1$)/.test(config.host))) console.log(`Open Dev Studio: http://localhost:${config.port}/?token=${accessToken}`);
   // Project volumes take longer; they go up in the background.
   if (migration && !migration.skipped) {
     migrateFiles({ dataDir: config.data, objects, files, driver, ids: migration.projects })
