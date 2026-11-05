@@ -10,7 +10,7 @@
 // and reaches the internet only through the egress proxy. The preview is <container>:4200 on that network.
 //
 // Every driver offers the same operations, so a second one (Fargate, another host) can replace it:
-//   create, ensureRunning, recreate, remove, exec, sh, writeFile, readFile, previewTarget, exportZip, exportTar,
+//   create, ensureRunning, recreate, remove, exec, sh, writeFile, readFile, previewTarget, exportZip, exportTar, unpackTar,
 //   hasVolume, exportVolume, importVolume (saving a project to storage and restoring it elsewhere)
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -18,6 +18,11 @@ import { promisify } from 'node:util';
 export const PREVIEW_PORT = 4200;
 export const containerName = (id) => `ds-${id}`;
 const sessionVolume = (id) => `ds-${id}-claude`;
+// Each project's own npm cache. A cache shared by projects let one project plant code that another
+// project's next `npx` ran (npx reuses what it installed under ~/.npm/_npx): a cross-project hole.
+export const npmCacheVolume = (id) => `ds-${id}-npm`;
+/** The npm cache every project once shared. A container still mounting it is made again (isCurrent). */
+export const SHARED_NPM_CACHE = 'ds-npm-cache';
 
 // What never leaves the project: the zip, the GitHub push and the bundle script skip the same things.
 export const EXPORT_EXCLUDES = ['node_modules', 'dist', '.angular', '.git', '.idea', '.vscode', '.DS_Store', 'coverage', '.claude', '.env*', '*.zip'];
@@ -62,8 +67,8 @@ export function createDockerDriver({ network = '', proxyUrl = '', docker = 'dock
     try { await run(docker, [kind, 'inspect', name]); return true; } catch { return false; }
   }
 
-  /** opts.npmCache: the npm cache volume (default ds-npm-cache, shared by projects; app reviews use their own). */
-  async function create(id, image, { npmCache = 'ds-npm-cache' } = {}) {
+  /** opts.npmCache: the npm cache volume (default the project's own, ds-<id>-npm; app reviews pass their own). */
+  async function create(id, image, { npmCache = npmCacheVolume(id) } = {}) {
     for (const v of [containerName(id), sessionVolume(id), npmCache]) await run(docker, ['volume', 'create', v]);
     const args = [
       'run', '-d', '--name', containerName(id),
@@ -81,6 +86,9 @@ export function createDockerDriver({ network = '', proxyUrl = '', docker = 'dock
       for (const e of proxyEnv(proxyUrl)) args.push('-e', e);
     } else {
       args.push('-p', `127.0.0.1::${PREVIEW_PORT}`);
+      // The key relay is Dev Studio on this laptop (keyrelay.mjs). Docker Desktop knows this name already;
+      // on Linux it needs mapping to the host.
+      args.push('--add-host', 'host.docker.internal:host-gateway');
     }
     args.push(image);
     await run(docker, args);
@@ -110,10 +118,13 @@ export function createDockerDriver({ network = '', proxyUrl = '', docker = 'dock
    */
   async function isCurrent(id, image) {
     try {
-      const [{ stdout: have }, { stdout: want }] = await Promise.all([
+      const [{ stdout: have }, { stdout: want }, { stdout: mounts }] = await Promise.all([
         run(docker, ['inspect', '-f', '{{.Image}}', containerName(id)]),
         run(docker, ['image', 'inspect', '-f', '{{.Id}}', image]),
+        run(docker, ['inspect', '-f', '{{range .Mounts}}{{.Name}} {{end}}', containerName(id)]),
       ]);
+      // A container made with the shared npm cache gets its own (the files and conversation are volumes, kept).
+      if (mounts.split(/\s+/).includes(SHARED_NPM_CACHE)) return false;
       return !have.trim() || !want.trim() || have.trim() === want.trim();
     } catch { return true; }
   }
@@ -126,7 +137,7 @@ export function createDockerDriver({ network = '', proxyUrl = '', docker = 'dock
 
   async function remove(id) {
     await run(docker, ['rm', '-f', containerName(id)]).catch(() => {});
-    for (const v of [containerName(id), sessionVolume(id)]) await run(docker, ['volume', 'rm', v]).catch(() => {});
+    for (const v of [containerName(id), sessionVolume(id), npmCacheVolume(id)]) await run(docker, ['volume', 'rm', v]).catch(() => {});
   }
 
   /**
@@ -201,6 +212,11 @@ export function createDockerDriver({ network = '', proxyUrl = '', docker = 'dock
       `if [ -d /work/app ]; then cd /work/app; else cd /work; fi; exec tar --format=pax -cf - ${x} .`]);
   }
 
+  /** Unpack a tar (write it to stdin) into /work, as the container's dev user. Import uses it. */
+  function unpackTar(id) {
+    return spawn(docker, ['exec', '-i', containerName(id), 'tar', '-xf', '-', '-C', '/work', '--no-same-owner']);
+  }
+
   /** True when the project's files volume exists on this host. */
   function hasVolume(id) { return exists('volume', containerName(id)); }
 
@@ -228,5 +244,5 @@ export function createDockerDriver({ network = '', proxyUrl = '', docker = 'dock
     await run(docker, ['stop', '-t', '20', containerName(id)]);
   }
 
-  return { kind: 'docker', serverMode, isRunning, isCurrent, stop, create, ensureRunning, recreate, remove, exec, sh, writeFile, readFile, previewTarget, previewReady, exportZip, exportTar, hasVolume, exportVolume, importVolume };
+  return { kind: 'docker', serverMode, isRunning, isCurrent, stop, create, ensureRunning, recreate, remove, exec, sh, writeFile, readFile, previewTarget, previewReady, exportZip, exportTar, unpackTar, hasVolume, exportVolume, importVolume };
 }

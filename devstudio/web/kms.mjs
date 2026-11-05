@@ -40,11 +40,12 @@ export function signV4({ method, url, headers, body = '', payloadHash, service, 
 /** Credentials from the environment, else the instance role (IMDSv2), cached until near expiry. */
 export function credentialSource({ env = process.env, fetchImpl = fetch, imds = 'http://169.254.169.254' } = {}) {
   let cached = null;
-  return async function credentials() {
+  /** minValidMs: fetch again unless the cached ones last at least this long (an upload link needs its hour). */
+  return async function credentials({ minValidMs = 5 * 60 * 1000 } = {}) {
     if (env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) {
       return { accessKeyId: env.AWS_ACCESS_KEY_ID, secretAccessKey: env.AWS_SECRET_ACCESS_KEY, sessionToken: env.AWS_SESSION_TOKEN };
     }
-    if (cached && cached.expires - Date.now() > 5 * 60 * 1000) return cached;
+    if (cached && cached.expires - Date.now() > Math.max(minValidMs, 5 * 60 * 1000)) return cached;
     const t = await fetchImpl(`${imds}/latest/api/token`, {
       method: 'PUT', headers: { 'x-aws-ec2-metadata-token-ttl-seconds': '300' }, signal: AbortSignal.timeout(3000),
     });

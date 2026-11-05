@@ -63,7 +63,7 @@ const TYPES = {
  * @param objects  the object store (objects.mjs or s3.mjs) for a copy of each build, or null to keep
  *                 the files on this host only
  */
-export function createShares({ dir, driver, fetchImpl = fetch, apiUrl = 'https://ingress.ambivo.com/', log = console.log, objects = null }) {
+export function createShares({ dir, driver, fetchImpl = fetch, apiUrl = 'https://ingress.ambivo.com/', apiOrigin = 'https://apps.ambivo.com', log = console.log, objects = null }) {
   mkdirSync(dir, { recursive: true });
   const base = (id) => join(dir, id);
   const current = (id) => join(base(id), 'current');
@@ -186,7 +186,7 @@ export function createShares({ dir, driver, fetchImpl = fetch, apiUrl = 'https:/
     }
     const cookies = String(req.headers.cookie || '').split(/;\s*/).filter((c) => c && !/^ds_[a-z]+=/.test(c));
     if (cookies.length) headers.cookie = cookies.join('; ');
-    headers.origin = 'https://apps.ambivo.com';
+    headers.origin = apiOrigin;
     const chunks = [];
     for await (const c of req) chunks.push(c);
     let r;

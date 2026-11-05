@@ -1,0 +1,353 @@
+// Copyright (c) 2026 Ambivo, Inc. Licensed under the Ambivo Developer Kit License. See LICENSE.
+// Import a project from a zip: the "Download zip" (for developers) of a project on another Dev Studio.
+//
+// Project files are encrypted per Dev Studio, so an operator cannot copy a project from one Dev Studio to
+// another. The maker downloads each project there and imports the zip here, as a new project of their own.
+//
+// The zip is untrusted. It is read in two steps, so a hostile zip costs little before it is refused:
+//
+//   planImport(src)   the central directory only, nothing unpacked. Refuses:
+//                     - paths that leave the project (absolute, `..`, a drive letter, a backslash), control
+//                       characters, names that are not UTF-8, a name part over 255 bytes, a path over 1024
+//                     - the same path twice, and a file that is also a folder of another file
+//                     - links (Unix mode 120000), encrypted entries, zip64, compression other than store/deflate
+//                     - a local header that does not match its central entry, and entries whose data overlap
+//                       (one deflated block listed many times is the classic zip bomb)
+//                     - a file that unpacks to more than MAX_RATIO times its packed size (above 1 MB)
+//                     - more than IMPORT_LIMITS.files files, a file over fileBytes, more than totalBytes in all
+//                     It also leaves out what never moves between Dev Studios: the download's list
+//                     (EXPORT_EXCLUDES: .env files, .git, .claude, node_modules, build output, zips), editor
+//                     files, and an assistant's settings (.claude*, .codex, .mcp.json), because a zip from
+//                     someone else could steer the assistant here. Compared without case.
+//   importTar(...)    unpacks one file at a time with the async zlib (off the event loop), checks its size
+//                     and CRC-32, and yields a plain tar (regular files only) for the driver to unpack in
+//                     /work. Only one file is in memory at a time, besides the zip itself.
+//
+// `src` is a Buffer (a direct upload, up to IMPORT_MAX) or a reader { size, read(position, length) }
+// over a file on disk (an upload through a link, up to LINK_MAX, see importlinks.mjs): the zip is read
+// in pieces, so a large one is never all in memory.
+//
+// The review certificate (src/install/ambivo-certificate.json, at any depth) is put back to the starter's
+// empty one: a review from another Dev Studio does not carry over, and the app is reviewed again here. The
+// file itself stays, because the About page reads it and the About check wants it there.
+// A zip whose files all sit in one folder ("stock-room/app/...") is read as if that folder were /work,
+// unless that folder is Dev Studio's own app/ folder.
+import { inflateRaw, crc32 } from 'node:zlib';
+import { promisify } from 'node:util';
+import { excluded } from './github.mjs';
+import { CERTIFICATE_FILE } from './about.mjs';
+
+const inflate = promisify(inflateRaw);
+
+export const IMPORT_MAX = 50 * 1024 * 1024;   // the zip itself
+export const IMPORT_LIMITS = { files: 10000, fileBytes: 50 << 20, totalBytes: 200 << 20 };
+// Through an upload link: a larger zip, so larger files and a larger total. One file is in memory at a
+// time, with its packed bytes: at most about 2 x fileBytes per import, and two imports run at a time.
+export const LINK_MAX = 500 * 1024 * 1024;
+export const LINK_LIMITS = { files: 10000, fileBytes: 100 << 20, totalBytes: 1024 << 20 };
+const MAX_CD = 32 << 20;   // a central directory larger than this is not a project's
+export const MAX_RATIO = 100;                  // unpacked / packed, for files over 1 MB
+const RATIO_FROM = 1 << 20;
+const MB = (n) => `${Math.round(n / (1 << 20))} MB`;
+
+export class ImportError extends Error {
+  constructor(message, status = 400) { super(message); this.status = status; }
+}
+
+/** "Stock-Room (1).zip" -> "Stock Room". Empty when nothing usable is left. */
+export function nameFromFile(fileName) {
+  const base = String(fileName || '').split(/[\\/]/).pop();
+  return base.replace(/\.zip$/i, '').replace(/\s*\(\d+\)$/, '').replace(/-client$/i, '')
+    .replace(/[-_]+/g, ' ').replace(/[^\p{L}\p{N} .()&']+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
+/** The file name as it may be shown and recorded: no folders, plain characters, 100 at most. */
+export function cleanFileName(fileName) {
+  return String(fileName || '').split(/[\\/]/).pop().replace(/[^A-Za-z0-9 ._()-]+/g, '_').trim().slice(-100) || 'project.zip';
+}
+
+const AGAIN = 'Download the project again and import that file.';
+const damaged = () => new ImportError(`This zip is damaged. ${AGAIN}`);
+// eslint-disable-next-line no-control-regex
+const shown = (p) => String(p).replace(/[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '?').slice(0, 120);
+
+/** A Buffer as a reader. */
+export function bufferReader(buf) {
+  return { size: buf.length, read: async (pos, len) => buf.subarray(pos, Math.min(buf.length, pos + len)) };
+}
+const readerOf = (src) => (Buffer.isBuffer(src) ? bufferReader(src) : src);
+
+/** Exactly `len` bytes at `pos`, or the zip is damaged. */
+async function readExact(src, pos, len) {
+  if (pos < 0 || len < 0 || pos + len > src.size) throw damaged();
+  const b = await src.read(pos, len);
+  if (b.length !== len) throw damaged();
+  return b;
+}
+
+/** The zip's entries from its central directory: [{ name, raw, flags, method, crc, csize, size, offset, link, dir, exec }]. */
+async function centralDirectory(src, limits) {
+  const head = await src.read(0, Math.min(src.size, 22));
+  if (src.size === 22 && head.readUInt32LE(0) === 0x06054b50) return { entries: [], cdStart: 0 };   // an empty zip
+  if (src.size < 22 || head.readUInt32LE(0) !== 0x04034b50) {
+    throw new ImportError('This file is not a zip file. Choose the zip you downloaded from Dev Studio.');
+  }
+  const tailStart = Math.max(0, src.size - 65557);
+  const tail = await readExact(src, tailStart, src.size - tailStart);
+  let eocd = -1;
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw damaged();
+  const count = tail.readUInt16LE(eocd + 10);
+  const cdSize = tail.readUInt32LE(eocd + 12);
+  const cdStart = tail.readUInt32LE(eocd + 16);
+  if (count === 0xffff || cdStart === 0xffffffff || cdSize === 0xffffffff) throw new ImportError(`This zip is too large to read. ${AGAIN}`);
+  // Folders count too, so a zip of 60,000 empty folders is refused before it is walked.
+  if (count > limits.files * 2) throw new ImportError(`This zip has more than ${limits.files} files. Remove files the app does not need, then zip it again.`, 413);
+  const eocdAt = tailStart + eocd;
+  if (cdSize > MAX_CD || cdStart + cdSize > eocdAt) throw damaged();
+  const cd = await readExact(src, cdStart, cdSize);
+  const out = [];
+  let p = 0;
+  for (let n = 0; n < count; n++) {
+    if (p + 46 > cd.length || cd.readUInt32LE(p) !== 0x02014b50) throw damaged();
+    const nameLen = cd.readUInt16LE(p + 28), extraLen = cd.readUInt16LE(p + 30), commentLen = cd.readUInt16LE(p + 32);
+    if (p + 46 + nameLen > cd.length) throw damaged();
+    const madeBy = cd.readUInt16LE(p + 4) >> 8;
+    const attr = cd.readUInt32LE(p + 38);
+    const unixMode = madeBy === 3 ? attr >>> 16 : 0;
+    const raw = Buffer.from(cd.subarray(p + 46, p + 46 + nameLen));
+    const name = raw.toString('utf8');
+    out.push({
+      name, raw, flags: cd.readUInt16LE(p + 8), method: cd.readUInt16LE(p + 10), crc: cd.readUInt32LE(p + 16),
+      csize: cd.readUInt32LE(p + 20), size: cd.readUInt32LE(p + 24), offset: cd.readUInt32LE(p + 42),
+      link: (unixMode & 0o170000) === 0o120000,
+      dir: name.endsWith('/') || (unixMode & 0o170000) === 0o040000 || (attr & 0x10) !== 0,
+      exec: (unixMode & 0o111) !== 0,
+    });
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  return { entries: out, cdStart };
+}
+
+/** A path inside the project, or null when it would leave it. "./a/b" -> "a/b". */
+export function safePath(name) {
+  const n = String(name);
+  if (!n || n.includes('\\') || n.includes('\0') || n.startsWith('/') || /^[A-Za-z]:/.test(n)) return null;
+  const parts = n.replace(/^(\.\/)+/, '').replace(/\/+$/, '').split('/');
+  if (parts.some((x) => x === '..' || x === '' || x === '.')) return null;
+  return parts.join('/');
+}
+
+/** Why a name cannot be a file name here, or null. */
+function nameProblem(path) {
+  // eslint-disable-next-line no-control-regex
+  // Control characters, text that is not UTF-8, and the invisible marks that change how a name reads.
+  if (/[\x00-\x1f\x7f\ufffd\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(path)) return 'has a file name Dev Studio cannot read';
+  if (Buffer.byteLength(path) > 1024) return 'has a file path longer than 1024 characters';
+  if (path.split('/').some((x) => Buffer.byteLength(x) > 255)) return 'has a file or folder name longer than 255 characters';
+  return null;
+}
+
+// What never moves between Dev Studios, by kind, for the note in the history. Compared in lower case.
+const KINDS = [
+  ['.env files', (parts) => parts.some((x) => x.startsWith('.env'))],
+  ['Git history', (parts) => parts.includes('.git')],
+  ['assistant settings', (parts) => parts.some((x) => x.startsWith('.claude') || x === '.codex' || x === '.mcp.json')],
+  ['build output', (parts) => parts.some((x) => ['node_modules', 'dist', '.angular', 'coverage'].includes(x))],
+  ['editor files', (parts) => parts.some((x) => ['.idea', '.vscode', '.ds_store', '__macosx'].includes(x))],
+  ['zip files', (parts) => parts[parts.length - 1].endsWith('.zip')],
+];
+/** The kind of file left out, or null to keep it. */
+export function leftOutKind(path) {
+  const parts = path.toLowerCase().split('/');
+  for (const [kind, test] of KINDS) if (test(parts)) return kind;
+  return excluded(path) ? 'build output' : null;   // the download's own list, should it grow
+}
+
+/** The review certificate, at any depth: src/install/ambivo-certificate.json, app/src/install/..., ... */
+const isCertificate = (path) => path === CERTIFICATE_FILE || path.endsWith(`/${CERTIFICATE_FILE}`);
+/** The starter's copy: no certificate yet. */
+export const EMPTY_CERTIFICATE = '{\n  "certificate": null\n}\n';
+const isEmptyCertificate = (buf) => { try { return JSON.parse(buf.toString('utf8'))?.certificate === null; } catch { return false; } };
+
+/**
+ * Check the zip and choose its files, without unpacking anything.
+ * Returns { entries, leftOut, leftOutKinds, top, ambivoApp }: entries are { path, method, crc, csize, size, start, exec }
+ * in zip order, with paths inside the project; top is the one folder the zip was in, or null.
+ */
+export async function planImport(input, limits = IMPORT_LIMITS) {
+  const src = readerOf(input);
+  const { entries, cdStart } = await centralDirectory(src, limits);
+  const files = [];
+  const ranges = [];
+  let total = 0;
+  for (const e of entries) {
+    const path = safePath(e.name);
+    if (path === null) throw new ImportError(`This zip has a file outside the project folder: ${shown(e.name)}. ${AGAIN}`);
+    const problem = nameProblem(path);
+    if (problem) throw new ImportError(`This zip ${problem}: ${shown(path)}. Rename it, then zip the project again.`);
+    if (e.link) throw new ImportError(`This zip has a link: ${shown(path)}. Links cannot be imported. ${AGAIN}`);
+    if (e.dir) continue;
+    if (e.flags & 0x1) throw new ImportError('This zip has a password. Make a zip without a password and import it.');
+    if (e.method !== 0 && e.method !== 8) throw new ImportError(`This zip uses a format Dev Studio cannot read. ${AGAIN}`);
+    if (e.size === 0xffffffff || e.csize === 0xffffffff || e.offset === 0xffffffff) throw new ImportError(`This zip is too large to read. ${AGAIN}`);
+    if (files.length >= limits.files) throw new ImportError(`This zip has more than ${limits.files} files. Remove files the app does not need, then zip it again.`, 413);
+    if (e.size > limits.fileBytes) throw new ImportError(`${shown(path)} is larger than ${MB(limits.fileBytes)}. Remove it or make it smaller, then zip the project again.`, 413);
+    if (e.size > RATIO_FROM && e.size > e.csize * MAX_RATIO) {
+      throw new ImportError(`${shown(path)} unpacks to more than ${MAX_RATIO} times its size in the zip. Remove it, then zip the project again.`, 413);
+    }
+    total += e.size;
+    if (total > limits.totalBytes) throw new ImportError(`The files in this zip add up to more than ${MB(limits.totalBytes)}. Remove large files, then zip the project again.`, 413);
+    // The local header must agree with the central entry: same name, method and encryption.
+    // Stored data is the file; deflate never grows data by more than a little.
+    if (e.method === 0 ? e.csize !== e.size : e.csize > e.size + (e.size >> 6) + 1024) throw damaged();
+    const lh = e.offset;
+    if (lh + 30 + e.raw.length > cdStart) throw damaged();
+    const local = await readExact(src, lh, 30 + e.raw.length);
+    if (local.readUInt32LE(0) !== 0x04034b50) throw damaged();
+    const nameLen = local.readUInt16LE(26);
+    if (nameLen !== e.raw.length || local.readUInt16LE(8) !== e.method || (local.readUInt16LE(6) & 0x1) !== (e.flags & 0x1)
+        || !local.subarray(30, 30 + nameLen).equals(e.raw)) throw damaged();
+    const start = lh + 30 + nameLen + local.readUInt16LE(28);
+    if (start + e.csize > cdStart) throw damaged();
+    ranges.push([lh, start + e.csize]);
+    files.push({ path, method: e.method, crc: e.crc, csize: e.csize, size: e.size, start, exec: e.exec });
+  }
+  // No two files may share data: one packed block listed many times would unpack many times.
+  ranges.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < ranges.length; i++) if (ranges[i][0] < ranges[i - 1][1]) throw damaged();
+
+  // macOS adds __MACOSX/ (resource forks) to a zip made in Finder: left out before the folder check.
+  let kept = files;
+  // One folder around everything ("stock-room/app/..."): read inside it. Dev Studio's app/ folder stays,
+  // and so does a folder that is itself left out (.git/...): nothing in it is imported.
+  let top = null;
+  const firsts = new Set(kept.filter((f) => !f.path.startsWith('__MACOSX/')).map((f) => f.path.split('/')[0]));
+  if (firsts.size === 1 && kept.every((f) => f.path.includes('/'))) {
+    const t = [...firsts][0];
+    const has = (rel) => kept.some((f) => f.path === `${t}/${rel}`);
+    if (!leftOutKind(t) && (has('app/package.json') || (t !== 'app' && (has('package.json') || kept.some((f) => f.path.startsWith(`${t}/app/`)))))) {
+      top = t;
+      kept = kept.filter((f) => f.path.startsWith(`${t}/`)).map((f) => ({ ...f, path: f.path.slice(t.length + 1) }));
+    }
+  }
+  // The same path twice, or a file that is also a folder (app/a and app/a/b), cannot be unpacked.
+  const seen = new Set(), folders = new Set();
+  for (const f of files) {
+    if (seen.has(f.path)) throw new ImportError(`This zip has ${shown(f.path)} twice. ${AGAIN}`);
+    seen.add(f.path);
+    const parts = f.path.split('/');
+    for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join('/'));
+  }
+  for (const f of files) {
+    if (folders.has(f.path)) throw new ImportError(`This zip has ${shown(f.path)} as a file and as a folder. ${AGAIN}`);
+  }
+
+  let leftOut = files.length - kept.length;
+  const leftOutKinds = new Set(leftOut ? ['editor files'] : []);
+  const out = [];
+  for (const f of kept) {
+    const kind = leftOutKind(f.path);
+    if (kind) { leftOut++; leftOutKinds.add(kind); continue; }
+    out.push(f);
+  }
+  if (!out.length) throw new ImportError('This zip has no project files in it. Choose the zip you downloaded from Dev Studio.');
+  // An Ambivo app has its objects file (src/install/app-objects.json, in app/ or anywhere). Without it the
+  // zip is still imported, as a plain project that Dev Studio cannot review or install.
+  const ambivoApp = out.some((e) => e.path === 'src/install/app-objects.json' || e.path.endsWith('/src/install/app-objects.json'));
+  return { entries: out, leftOut, leftOutKinds: [...leftOutKinds], top, ambivoApp };
+}
+
+/** One file's bytes, unpacked off the event loop, size and CRC-32 checked. */
+export async function unpackEntry(input, e) {
+  const data = await readExact(readerOf(input), e.start, e.csize);
+  let content;
+  if (e.method === 0) content = data;
+  else if (e.size === 0) content = Buffer.alloc(0);
+  else {
+    // The declared size bounds the output: a file that unpacks larger than it says is refused.
+    try { content = await inflate(data, { maxOutputLength: e.size }); } catch { throw damaged(); }
+  }
+  if (content.length !== e.size || crc32(content) !== e.crc) throw damaged();
+  return content;
+}
+
+/** What a file becomes in the project: the certificate is reset. Returns { content, certificateRemoved }. */
+export function finalContent(path, content) {
+  if (!isCertificate(path)) return { content, certificateRemoved: false };
+  return { content: Buffer.from(EMPTY_CERTIFICATE), certificateRemoved: !isEmptyCertificate(content) };
+}
+
+/**
+ * The project's files as a tar, one file at a time. onFile(path, content, { certificateRemoved }) sees
+ * each file as it goes in.
+ * Throws ImportError when a file is damaged; what was yielded before then is incomplete.
+ */
+export async function* importTar(input, plan, { onFile = () => {} } = {}) {
+  const buf = readerOf(input);
+  for (const e of plan.entries) {
+    const r = finalContent(e.path, await unpackEntry(buf, e));
+    const { content } = r;
+    onFile(e.path, content, r);
+    yield tarHeaders(e.path, content.length, isCertificate(e.path) ? '100644' : e.exec ? '100755' : '100644');
+    yield content;
+    yield pad(content.length);
+  }
+  yield Buffer.alloc(1024);
+}
+
+/**
+ * Every file at once: { files: [{ path, content, mode }], leftOut, leftOutKinds, certificateRemoved, top }.
+ * For tests and small zips; the import route streams with importTar instead.
+ */
+export async function importFiles(input, limits = IMPORT_LIMITS) {
+  const buf = readerOf(input);
+  const plan = await planImport(buf, limits);
+  const files = [];
+  let certificateRemoved = false;
+  for (const e of plan.entries) {
+    const r = finalContent(e.path, await unpackEntry(buf, e));
+    certificateRemoved ||= r.certificateRemoved;
+    files.push({ path: e.path, content: Buffer.from(r.content), mode: isCertificate(e.path) ? '100644' : e.exec ? '100755' : '100644' });
+  }
+  return { files, leftOut: plan.leftOut, leftOutKinds: plan.leftOutKinds, certificateRemoved, top: plan.top, ambivoApp: plan.ambivoApp };
+}
+
+// ---- a plain tar of regular files, for the driver to unpack in /work ----
+
+function header(name, size, mode, type = '0') {
+  const h = Buffer.alloc(512);
+  // Bytes, not characters: a long name in a multibyte script must not run into the next fields.
+  Buffer.from(name, 'utf8').copy(h, 0, 0, 100);
+  h.write(`${mode === '100755' ? '0000755' : '0000644'}\0`, 100); h.write('0001750\0', 108); h.write('0001750\0', 116);
+  h.write(size.toString(8).padStart(11, '0') + '\0', 124);
+  h.write('00000000000\0', 136);
+  h.write('        ', 148);
+  h.write(type, 156);
+  h.write('ustar\0', 257); h.write('00', 263);
+  let sum = 0;
+  for (const b of h) sum += b;
+  h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+  return h;
+}
+const pad = (n) => Buffer.alloc((512 - (n % 512)) % 512);
+
+/** The header(s) of one file. A path over 99 bytes gets a pax "path" record, and a plain name in the header. */
+function tarHeaders(path, size, mode) {
+  if (Buffer.byteLength(path) <= 99) return header(path, size, mode);
+  const rec = (len) => `${len} path=${path}\n`;
+  let len = Buffer.byteLength(rec(0));
+  while (Buffer.byteLength(rec(len)) !== len) len = Buffer.byteLength(rec(len));
+  const body = Buffer.from(rec(len), 'utf8');
+  return Buffer.concat([header('PaxHeader', body.length, '100644', 'x'), body, pad(body.length), header('pax-long-name', size, mode)]);
+}
+
+/** files: [{ path, content, mode }] -> a tar. */
+export function tarOfFiles(files) {
+  const out = [];
+  for (const f of files) out.push(tarHeaders(f.path, f.content.length, f.mode), f.content, pad(f.content.length));
+  out.push(Buffer.alloc(1024));
+  return Buffer.concat(out);
+}

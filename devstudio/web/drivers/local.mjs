@@ -62,6 +62,8 @@ function wrap(child, dir) {
     write: (data, ...rest) => child.stdin.write(typeof data === 'string' ? translate(data, dir) : data, ...rest),
     end: (data, ...rest) => child.stdin.end(typeof data === 'string' ? translate(data, dir) : data, ...rest),
     on: (...a) => child.stdin.on(...a),
+    once: (...a) => child.stdin.once(...a),
+    destroy: (err) => child.stdin.destroy(err),
   };
   return {
     stdin, stdout: child.stdout, stderr: child.stderr, pid: child.pid,
@@ -232,6 +234,11 @@ export function createLocalDriver({ root = '/work', previewPort = PREVIEW_PORT }
     return exec(id, ['sh', '-c', `if [ -d /work/app ]; then cd /work/app; else cd /work; fi; exec tar --format=pax -cf - ${x} .`], { interactive: false });
   }
 
+  /** Unpack a tar (write it to stdin) into the project's folder. Import uses it. */
+  function unpackTar(id) {
+    return exec(id, ['tar', '-xf', '-', '-C', '/work', '--no-same-owner'], { interactive: false });
+  }
+
   async function hasVolume(id) { return exists(await dirOf(id)); }
   function hostedOnly() { throw new Error('Saving a project to storage works in the hosted Dev Studio only.'); }
 
@@ -240,7 +247,7 @@ export function createLocalDriver({ root = '/work', previewPort = PREVIEW_PORT }
   return {
     kind: 'local', serverMode: false, root,
     isRunning, isCurrent: async () => true, stop, create, ensureRunning, recreate: async () => {}, remove,
-    exec, sh, writeFile, readFile, previewTarget, previewReady, exportZip, exportTar, hasVolume,
+    exec, sh, writeFile, readFile, previewTarget, previewReady, exportZip, exportTar, unpackTar, hasVolume,
     exportVolume: hostedOnly, importVolume: hostedOnly,
     dirOf,
   };

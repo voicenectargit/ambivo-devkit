@@ -153,12 +153,13 @@ function toChallenge(res) {
 }
 
 /**
- * Step 1. Returns {session} when signed in, {challenge} when Ambivo emailed (or texted) a code, or
- * {pickCompany: {companies}} when the email has an account in more than one company. Then call again
- * with the chosen company's tenantId.
+ * Step 1. Returns {session} when signed in, {challenge} when Ambivo emailed (or texted) a code, or,
+ * only for a caller that passes pickCompany: true, {pickCompany: {companies}} when the email has an
+ * account in more than one company. Then call again with the chosen company's tenantId. Any other
+ * caller gets a PICK_COMPANY SignInError, so it never mistakes the list for a session.
  * The password goes to Ambivo in this one request and nowhere else.
  */
-export async function startSignIn({ apiUrl = DEFAULT_API, email, password, deviceId, os, tenantId, fetchImpl = fetch }) {
+export async function startSignIn({ apiUrl = DEFAULT_API, email, password, deviceId, os, tenantId, pickCompany = false, fetchImpl = fetch }) {
   let res = await signInPost(apiUrl, 'user/login', {
     email, password,
     // is_mobile is trusted as sent, and true buys a 180-day token: always false.
@@ -168,11 +169,11 @@ export async function startSignIn({ apiUrl = DEFAULT_API, email, password, devic
 
   if (res?.result === 3) {
     const companies = companiesOf(res);
-    if (companies.length && !tenantId) return { pickCompany: { companies } };
+    if (companies.length && !tenantId && pickCompany) return { pickCompany: { companies } };
     if (/CONFIRM_TENANT/.test(textOf(res.msg) || textOf(res.message) || '')) {
       throw new SignInError('Your company is not confirmed yet. Open the confirmation email from Ambivo first.', 'COMPANY_NOT_CONFIRMED');
     }
-    throw new SignInError('This email is in more than one company. Sign in to Ambivo in a browser to choose one.', 'PICK_COMPANY');
+    throw new SignInError('This email is in more than one Ambivo company. Sign in with an email that is in one company only.', 'PICK_COMPANY');
   }
   if (res?.requires_mfa_enrollment) {
     throw new SignInError(

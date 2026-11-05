@@ -3,8 +3,11 @@
 //
 // Each message runs, in the project's container:
 //   codex exec [resume <thread id>] --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox
-//              -c developer_instructions=<Dev Studio context> -
-// with the prompt on stdin and OPENAI_API_KEY in the environment only. The runner image has Codex's
+//              -c developer_instructions=<Dev Studio context> -c model_provider=devstudio ... -
+// with the prompt on stdin and OPENAI_API_KEY in the environment only. That variable holds a relay token,
+// never the real key: Codex's calls go to Dev Studio's key relay, which adds the key (keyrelay.mjs).
+// The relay provider names that variable itself (env_key); Codex 0.160's built-in provider would read
+// only CODEX_API_KEY. The runner image has Codex's
 // settings in /etc/codex/config.toml (the Ambivo MCP server, no telemetry or update checks) and
 // CODEX_HOME on the project's session volume, so a thread survives a new container.
 //
@@ -48,9 +51,26 @@ export async function openaiKeyProblem(key, fetchImpl = fetch, log = console.log
   }
 }
 
-/** The Codex command line for one message. The prompt goes on stdin ("-"); keys never go here. */
-export function codexArgv({ thread, instructions }) {
+/**
+ * Codex's model provider when its calls go through Dev Studio's key relay (keyrelay.mjs). A provider of
+ * our own, because Codex 0.160 sends no key at all to a changed openai_base_url with only OPENAI_API_KEY
+ * set, and tries its WebSocket transport first, which the relay does not carry. `env_key` names the
+ * variable holding the relay token (hidden from the commands Codex runs, see codex-config.toml).
+ * Threads made with the built-in provider resume with this one (checked with 0.160.0).
+ */
+export function codexRelayConfig(baseUrl) {
+  const p = { name: 'Dev Studio', base_url: baseUrl, env_key: 'OPENAI_API_KEY', wire_api: 'responses', supports_websockets: false };
+  const toml = `{${Object.entries(p).map(([k, v]) => `${k}=${typeof v === 'string' ? JSON.stringify(v) : v}`).join(',')}}`;
+  return ['-c', 'model_provider="devstudio"', '-c', `model_providers.devstudio=${toml}`];
+}
+
+/**
+ * The Codex command line for one message. The prompt goes on stdin ("-"); keys and tokens never go here.
+ * `relayUrl`: the key relay's base URL for this project (no secret in it).
+ */
+export function codexArgv({ thread, instructions, relayUrl = '' }) {
   const flags = ['--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox',
+    ...(relayUrl ? codexRelayConfig(relayUrl) : []),
     '-c', `developer_instructions=${JSON.stringify(instructions)}`];   // a JSON string is a TOML string
   const codex = thread ? ['codex', 'exec', 'resume', ...flags, thread, '-'] : ['codex', 'exec', ...flags, '-'];
   // CODEX_HOME is on the session volume, which starts empty; Codex needs the folder to exist.

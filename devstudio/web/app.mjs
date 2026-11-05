@@ -2,9 +2,9 @@
 // Dev Studio: a browser page in front of headless Claude Code, one container per project.
 // createApp() builds the request handler from its parts (settings, container driver, key store,
 // GitHub client), so tests can swap any of them for a fake. server.mjs wires the real ones.
-import { readFileSync, mkdirSync, existsSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, existsSync, writeFileSync, unlinkSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sign, verify, parseCookies, cookie } from './session.mjs';
@@ -17,6 +17,14 @@ import { openaiKeyProblem, codexArgv, codexContext, codexEvent, codexNewAppPromp
 import { createKeyStore } from './keystore.mjs';
 import { createLocalObjects } from './objects.mjs';
 import { checkBrief, docxText, BriefError, BRIEF_DIR, BRIEF_MAX } from './brief.mjs';
+import { planImport, importTar, unpackEntry, finalContent, nameFromFile, cleanFileName, ImportError, IMPORT_MAX, IMPORT_LIMITS, LINK_MAX, LINK_LIMITS } from './importzip.mjs';
+import { createImportLinks, fileReader, diskFree, LinkError, SWEEP_EVERY_MS } from './importlinks.mjs';
+
+/**
+ * What one person may bring in by import: apps they own, unpacked bytes over all their imported apps, and
+ * free disk space Dev Studio keeps for everyone else. New apps made here are not limited by this.
+ */
+export const IMPORT_QUOTA = { projects: 50, bytes: 5 * 1024 ** 3, reserveBytes: 2 * 1024 ** 3 };
 import { dataModelView, OBJECTS_FILE, MODEL_DOC } from './datamodel.mjs';
 import { createAccess, parseNames, names } from './access.mjs';
 import { createPartnerSource } from './partnersource.mjs';
@@ -25,8 +33,10 @@ import { parsePhases, PhasesError, newPhases, mergePhases, findPhase, cannotStar
   PHASE0, PHASES_FILE, PHASE_DOCS, PHASE_ID, handoffFile } from './phases.mjs';
 import { startSignIn, finishSignIn, signOut as ambivoSignOut, DEFAULT_API as AMBIVO_DEFAULT_API } from './ambivo-signin.mjs';
 import { createDeploy } from './deploy.mjs';
+import { createMarket, BROWSE } from './market.mjs';
 import { aboutProblems, certificateProblem, projectReader } from './about.mjs';
 import { createReviews, createRemoteReviews, hiddenFiles, reviewTarKey } from './review.mjs';
+import { createKeyRelay, RELAY_ROUTE, scrub } from './keyrelay.mjs';
 import { fingerprint } from './fingerprint.mjs';
 import { JOBS_FILE, JOB_ID, JobsError, cleanJobsDoc, coreCall, jobsForCore, objectsForJobs, secretProblem, jobPresets } from './appjobs.mjs';
 
@@ -47,7 +57,24 @@ const LOCAL_USER = Object.freeze({ id: 'local', login: 'local' });
 const ID = '[a-f0-9]{12}';
 
 // The plugin is written for a terminal. In Dev Studio the partner has only the web page and its buttons.
-function devStudioContext(serverMode) {
+/**
+ * What the assistant is told on a partner cluster's Dev Studio: the partner's own API and domain.
+ * Empty on Ambivo's own (no DEVSTUDIO_APPS_DOMAIN).
+ */
+export function clusterContext(config) {
+  const domain = String(config?.appsDomain || '').trim();
+  if (!domain) return [];
+  const api = String(config.ambivoApi || '').trim();
+  return [
+    `This Dev Studio belongs to a partner cluster. Its Ambivo API is ${api}.`,
+    `The partner's apps, sign-in and sandbox companies are on ${domain}, for example https://crm.${domain} and https://auth.${domain}.`,
+    'Never put ingress.ambivo.com, crm.ambivo.com or any other ambivo.com app or API host in code, config or links.',
+    "Read the API address from the app's runtime config. For a production build, use the API above.",
+    'API documentation still comes from apidocs.ambivo.com.',
+  ];
+}
+
+export function devStudioContext(serverMode, config = null) {
   return [
     'You are running inside Ambivo Dev Studio. The partner talks to you through a web page and has no terminal.',
     'Never ask them to run a command. Run commands yourself when they are needed.',
@@ -62,6 +89,7 @@ function devStudioContext(serverMode) {
     'Only the partner approves a phase, with the Approve phase button. Never say a phase is approved, and never start the next phase yourself.',
     'When a phase is done, end your reply by asking the partner to check it and click Approve phase.',
     'A client brief the partner uploaded is in /work/brief.',
+    ...clusterContext(config),
   ].join(' ');
 }
 
@@ -202,16 +230,29 @@ async function readBody(req, max = 100000) {
   return raw ? JSON.parse(raw) : {};
 }
 
-/** A raw upload (the brief), refused past `max` bytes without reading the rest. */
-async function readRaw(req, max) {
-  const chunks = [];
-  let n = 0;
-  for await (const c of req) {
-    n += c.length;
-    if (n > max) throw new BriefError('The file is larger than 10 MB. Send a smaller copy, for example without pictures.', 413);
-    chunks.push(c);
-  }
-  return Buffer.concat(chunks);
+/**
+ * A raw upload (a brief, an imported zip), refused past `max` bytes. The rest is not kept: Node reads it
+ * away after the answer, so the browser sees the refusal instead of a broken connection.
+ */
+function readRaw(req, max, tooLarge = 'The file is larger than 10 MB. Send a smaller copy, for example without pictures.') {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let n = 0;
+    const done = () => { req.off('data', onData); req.off('end', onEnd); req.off('error', onError); };
+    const onData = (c) => {
+      n += c.length;
+      if (n > max) {
+        done();
+        // Read the rest away, up to as much again; past that the sender gets a closed connection.
+        req.on('data', (d) => { n += d.length; if (n > 2 * max) req.destroy(); });
+        return reject(new BriefError(tooLarge, 413));
+      }
+      chunks.push(c);
+    };
+    const onEnd = () => { done(); resolve(Buffer.concat(chunks)); };
+    const onError = (err) => { done(); reject(err); };
+    req.on('data', onData); req.on('end', onEnd); req.on('error', onError);
+  });
 }
 
 async function readAll(stream, max) {
@@ -231,6 +272,8 @@ export const AMBIVO_SIGN_IN_WINDOW_MS = 10 * 60 * 1000;
 const AMBIVO_CODE_MS = 10 * 60 * 1000;     // how long Dev Studio waits for the emailed code
 /** Object key of a user's recent Ambivo sign-in tries: { tries: [ms, ...] }. */
 export const ambivoTriesKey = (uid) => `ratelimit/ambivo-sign-in/${uid}.json`;
+/** Object key of the recent tries to sign in to Dev Studio with this email. A hash: no email in a key. */
+export const ambivoEntryTriesKey = (email) => `ratelimit/ambivo-entry/${createHash('sha256').update(String(email).trim().toLowerCase()).digest('hex')}.json`;
 /** How often an open event stream gets a comment line, so a load balancer never sees it idle (60 s). */
 export const KEEPALIVE_MS = 25_000;
 /** The longest a one-off command in a project (the sandbox teardown) may run before it is given up. */
@@ -258,7 +301,7 @@ export const AMBIVO_ENDED = 'Your Ambivo sandbox sign-in has ended. Sign in agai
  *                        when config.partnerProg.on and `access` is not given.
  * @param keepAliveMs     how often an open event stream gets a comment line (KEEPALIVE_MS)
  */
-export function createApp({ config, driver, keys, github = null, ambivoSessions = null, projectStore = null, files = null, shares = null, openaiKeys = null, githubTokens = null, ambivoPending = null, deploySessions = null, deployPending = null, objects = null, access: accessIn = null, partnerSource: partnerSourceIn = null, fetchImpl = fetch, log = console.log, previewPoll = { tries: 90, ms: 2000 }, keepAliveMs = KEEPALIVE_MS, runInTimeoutMs = RUN_IN_TIMEOUT_MS }) {
+export function createApp({ config, driver, keys, github = null, ambivoSessions = null, projectStore = null, files = null, shares = null, openaiKeys = null, githubTokens = null, ambivoPending = null, deploySessions = null, deployPending = null, objects = null, access: accessIn = null, partnerSource: partnerSourceIn = null, fetchImpl = fetch, log = console.log, previewPoll = { tries: 90, ms: 2000 }, importMax = IMPORT_MAX, importQuota = IMPORT_QUOTA, diskFreeFn = diskFree, keepAliveMs = KEEPALIVE_MS, runInTimeoutMs = RUN_IN_TIMEOUT_MS, keyRelay = null, relayFetch = fetch }) {
   // The Partner Program source (config.partnerProg.on): who may sign in beyond the floor comes from there.
   const partnerSource = partnerSourceIn ?? (!accessIn && config.partnerProg?.on
     ? createPartnerSource({ config, fetchImpl, objects: objects || keys?.store || createLocalObjects(config.data), lookup: github ? (name) => github.lookup(name) : null, log })
@@ -271,10 +314,40 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   // DEVSTUDIO_ADMINS is "login:id"; with the id, a renamed account keeps the right and the freed name gets nothing.
   const admins = parseNames(config.admins || []);
   const isAdmin = (user) => !!user?.login && admins.some((a) => names(a, { id: user.id, login: user.login }));
+  // Ambivo accounts that may sign in (access.decideAmbivo), checked again on every request (stillAllowed).
+  const ambivoRules = { emails: config.allowedEmails || [], domains: config.allowedEmailDomains || [], private: !!config.private };
+  // Sign in with GitHub: the GitHub App is set up and, on a private install, GitHub accounts are listed.
+  // Without it an Ambivo-signed-in person can still connect GitHub to push, when the App is set up.
+  const githubSignIn = !!github && (!config.private || (config.allowed || []).length > 0);
+  const isAmbivoUser = (user) => String(user?.id ?? '').startsWith('amb-');
+  // Who to ask about access. A private install is run by the partner, not by Ambivo.
+  const askContact = config.private ? 'Ask the person who runs this Dev Studio.' : 'Ask your Ambivo contact.';
   const { serverMode } = config;
   const PLUGIN = config.plugin || DEFAULT_PLUGIN;
   // Local driver: the maker's own Claude Code sign-in in the container stands in for a saved Claude key.
   const ownLogin = () => driver.kind === 'local' && claudeSignedInHere();
+
+  // ---- the key relay (keyrelay.mjs): a saved key never enters a project's container ---------------
+  // relayFetch is the relay's own fetch to the model APIs; tests pass a fake. In server mode web is
+  // reached only through Caddy, which sets X-Forwarded-For to the address it saw.
+  const relay = keyRelay ?? createKeyRelay({ fetchImpl: relayFetch, log, trustForwardedFor: serverMode, maxMs: config.keyRelayMaxMs || undefined,
+    runUsd: config.keyRelayRunUsd || undefined });
+  /**
+   * Where a project's container reaches the relay. Server mode: the public URL, through the egress
+   * proxy (squid allows this host). The local driver: this same computer. A laptop with Docker: the
+   * host, as host.docker.internal (the driver maps it on Linux). DEVSTUDIO_KEY_RELAY_URL overrides all.
+   */
+  const relayOrigin = () => config.keyRelayUrl || (serverMode ? config.publicUrl
+    : driver.kind === 'local' ? `http://127.0.0.1:${config.port}` : `http://host.docker.internal:${config.port}`);
+  const relayBase = (id) => `${relayOrigin()}/key-relay/${id}`;
+  // Laptop with Docker: containers that reached the relay since they started. Checked once per start.
+  const relayReached = new Set();
+  /** Laptop with Docker: can the project's container reach the relay? Any HTTP answer counts. No secret is sent. */
+  function relayReachable(id) {
+    const target = `${relayOrigin()}/key-relay/ping`;
+    const js = `fetch(${JSON.stringify(target)},{signal:AbortSignal.timeout(5000)}).then(()=>process.exit(0),()=>process.exit(1))`;
+    return driver.sh(id, `node -e '${js.replace(/'/g, `'\\''`)}'`).then(() => true, () => false);
+  }
 
   // ---- the dev container's checks (local driver, in the image only) ------------------------------
   // What ambivo-start saved at start, then the full check (the Claude sign-in tried for real) in the
@@ -304,7 +377,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   // Project records are saved (no secrets). Claude keys are in the key store, per user.
   const store = projectStore || createFileProjects({ dataDir: config.data });
   const openai = openaiKeys || createKeyStore({ dataDir: config.data, folder: 'openai', purpose: 'openai-key' });
-  const share = shares || createShares({ dir: config.shares, driver, fetchImpl, apiUrl: config.ambivoApi, log, objects });
+  const share = shares || createShares({ dir: config.shares, driver, fetchImpl, apiUrl: config.ambivoApi, apiOrigin: config.apiOrigin, log, objects });
   const projects = store.cache;   // id -> record + events, as loaded on this server
   const ambivoTokens = new Map(); // project id -> Ambivo token typed in for it (memory only)
   // Server mode only. Kept in the object store, so a restart or another server keeps them.
@@ -516,6 +589,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   async function saveKey(user, provider, key) {
     const problem = provider === 'openai' ? await openaiKeyProblem(key, fetchImpl, log) : await keyProblem(key, fetchImpl, log);
     if (problem) return problem;
+    // A run already going keeps no stale key: its token ends, and the next message gets the new key.
+    relay.revokeUser(user.id, provider === 'openai' ? 'openai' : 'anthropic');
     await (provider === 'openai' ? openai : keys).save(user.id, String(key).trim());
     return null;
   }
@@ -570,12 +645,14 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     }
     try {
       const r = await prepare(id);
+      if (r.state !== 'running') relayReached.delete(id);
       if (r.state === 'started') emit(id, { kind: 'status', text: 'The project had stopped. Started it again.' });
       // After a Dev Studio release the assistant gets the new skills. Only here, at the start of a message:
       // nothing runs in the container yet, and busy keeps everything else from starting.
       if (r.state !== 'recreated' && driver.isCurrent && !(await driver.isCurrent(id, config.image))) {
         await driver.recreate(id, config.image);
         previewOk.delete(id);
+        relayReached.delete(id);
         log(`project ${id}: moved to the current runner image`);
         emit(id, { kind: 'status', text: 'Dev Studio was updated. The assistant now has the latest guidance. Your files and conversation are kept.' });
       }
@@ -594,10 +671,30 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       emit(id, { kind: 'idle' });
       return;
     }
-    const credVar = codex ? 'OPENAI_API_KEY' : keyKind(apiKey) === 'subscription' ? 'CLAUDE_CODE_OAUTH_TOKEN' : 'ANTHROPIC_API_KEY';
-    // Keys travel in the docker CLI's environment for this one exec, never in argv or on disk in the container.
-    // No saved key (local driver): Claude Code uses the maker's own sign-in in the container.
-    const env = apiKey ? { [credVar]: String(apiKey).trim() } : {};
+    // The container never gets the saved key: a token for this one run, which Dev Studio's key relay swaps
+    // for the key on the way to the model API (keyrelay.mjs). It travels in the docker CLI's environment
+    // for this one exec, never in argv. No saved key (local driver): Claude Code uses the maker's own
+    // sign-in in the container, as before, and no relay is involved.
+    let relayed = null, relayCap;
+    const env = {};
+    if (apiKey) {
+      // Docker: check once per container start that the container reaches the relay. On a server that
+      // is the egress proxy allowing this install's own host (an older proxy without it, or a host on a
+      // private address, fails here); on a laptop, Docker reaching the host.
+      if ((serverMode || driver.kind === 'docker') && !relayReached.has(id)) {
+        if (!(await relayReachable(id))) {
+          busy.delete(id);
+          log(`project ${id}: the container cannot reach the key relay at ${relayOrigin()}. On a server, allow that host in the egress proxy (DEVSTUDIO_PROXY_EXTRA_HOSTS); on a Linux laptop, see the README.`);
+          emit(id, { kind: 'error', text: serverMode
+            ? `The project cannot reach Dev Studio, so the assistant cannot use your key. ${askContact}`
+            : 'The project cannot reach Dev Studio, so the assistant cannot use your key. '
+              + 'On Linux, start Dev Studio with DEVSTUDIO_HOST=0.0.0.0. The Dev Studio README has the steps.' });
+          emit(id, { kind: 'idle' });
+          return;
+        }
+        relayReached.add(id);
+      }
+    }
     const amb = await ambivoEnv(id, p);
     if (amb === 'ended') emit(id, { kind: 'status', text: AMBIVO_ENDED });
     else if (amb) Object.assign(env, amb);
@@ -608,16 +705,25 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       // Codex reads AGENTS.md from its working folder: the app's, once the app exists.
       if (await driver.sh(id, 'test -f /work/app/AGENTS.md').then(() => true, () => false)) workdir = '/work/app';
       env.CLAUDE_PLUGIN_ROOT = PLUGIN;   // AGENTS.md and the skills write script paths with it
-      argv = codexArgv({ thread, instructions: codexContext(devStudioContext(serverMode)) });
+      argv = codexArgv({ thread, instructions: codexContext(devStudioContext(serverMode, config)), relayUrl: apiKey ? `${relayBase(id)}/v1` : '' });
     } else {
       argv = ['claude', '-p', '--output-format', 'stream-json', '--verbose',
-        '--plugin-dir', PLUGIN, '--dangerously-skip-permissions', '--append-system-prompt', devStudioContext(serverMode)];
+        '--plugin-dir', PLUGIN, '--dangerously-skip-permissions', '--append-system-prompt', devStudioContext(serverMode, config)];
+      // On a server the container cannot reach api.anthropic.com (only the relay), so WebFetch skips its
+      // domain lookup there; the egress proxy's allow-list is the check that counts.
+      if (serverMode) argv.push('--settings', JSON.stringify({ skipWebFetchPreflight: true }));
+      // In a container, no settings file is read: the project's .claude/settings.json and the session
+      // volume's ~/.claude/settings.json are both writable from inside, and their hooks run before the
+      // first model call and their env can point Claude Code elsewhere. The plugin's own hooks still run.
+      if (driver.kind !== 'local') argv.push('--setting-sources', '');
       if (session) argv.push('--resume', session);
       const lim = projects[id]?.limits || {};
       if (lim.model) argv.push('--model', lim.model);
       if (lim.phaseBudget > 0) {
         // The limit covers a phase (or, in an app without phases, each message). Claude Code stops itself there.
-        const spent = phaseId ? (findPhase(projects[id].phases, phaseId)?.cost ?? 0) : 0;
+        // What the relay measured counts too: a run whose own count was cut short still spent it.
+        const ph = phaseId ? findPhase(projects[id].phases, phaseId) : null;
+        const spent = ph ? Math.max(ph.cost ?? 0, ph.relayCost ?? 0) : 0;
         const left = lim.phaseBudget - spent;
         if (left < 0.05) {
           busy.delete(id);
@@ -626,9 +732,41 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
           return;
         }
         argv.push('--max-budget-usd', left.toFixed(2));
+        // The relay stops the run a little past it, whatever runs in the container (its price is an estimate).
+        relayCap = left * 1.1 + 0.05;
       }
     }
-    const child = driver.exec(id, argv, { env, workdir });
+    // The token is made last, right before the run starts, so no early return above can leave one behind.
+    if (apiKey) {
+      // What the relay measures goes into the record as relayCost, beside the cost the assistant reports.
+      const onSpend = (usd) => update(id, (rec) => {
+        rec.relayCost = (rec.relayCost ?? 0) + usd;
+        const ph = phaseId && findPhase(rec.phases, phaseId);
+        if (ph) ph.relayCost = (ph.relayCost ?? 0) + usd;
+        if (side) { const c = convOf(rec, null, side); c.relayCost = (c.relayCost ?? 0) + usd; }
+      });
+      relayed = relay.issue({ projectId: id, userId: ownerId(p), provider: codex ? 'openai' : 'anthropic', key: apiKey, capUsd: relayCap, onSpend });
+      if (codex) env.OPENAI_API_KEY = relayed.token;
+      else {
+        // Only one Claude credential is set; the others are empty, so nothing else in the environment
+        // (the local driver passes on its own) is used instead.
+        const sub = keyKind(apiKey) === 'subscription';
+        Object.assign(env, { ANTHROPIC_API_KEY: sub ? '' : relayed.token, CLAUDE_CODE_OAUTH_TOKEN: sub ? relayed.token : '',
+          ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_BASE_URL: relayBase(id) });
+      }
+    }
+    // What the run prints goes to the page and the project's history: never the token or the key.
+    const secrets = relayed ? [relayed.token, String(apiKey).trim()] : [];
+    const clean = (ev) => {
+      if (!secrets.length) return ev;
+      const text = JSON.stringify(ev);
+      return secrets.some((x) => text.includes(x)) ? JSON.parse(scrub(text, secrets)) : ev;
+    };
+    let child;
+    try { child = driver.exec(id, argv, { env, workdir }); }
+    catch (err) { relayed?.revoke(); throw err; }
+    // The token lives only while this run does: revoked when it ends, or when it could not start.
+    child.on('error', () => relayed?.revoke());
     child.stdin.end(prompt);
     let buf = '';
     child.stdout.on('data', (chunk) => {
@@ -676,12 +814,14 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
           ev.tokens = step;
           delete ev.usage;
         }
-        emit(id, ev);
+        emit(id, clean(ev));
       }
     });
     let errText = '';
     child.stderr.on('data', (c) => { errText += c; });
     child.on('close', async (code) => {
+      relayed?.revoke();
+      if (secrets.length) errText = scrub(errText, secrets);
       if (code !== 0) {
         const who = codex ? 'Codex' : 'Claude Code';
         // 134: Claude Code (Bun) aborts when it cannot get memory; 137: the kernel's OOM killer. Dev Studio
@@ -740,15 +880,15 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
    * The tries are one object per user. Read, change, write, with no condition: two tries at the same
    * moment on two servers can count as one. That is fine for a limit of a few tries in ten minutes.
    */
-  async function ambivoTry(uid) {
+  async function ambivoTry(uid, key = ambivoTriesKey(uid)) {
     const now = Date.now();
-    const o = await stateObjects.get(ambivoTriesKey(uid));
+    const o = await stateObjects.get(key);
     let saved = [];
     try { saved = o ? JSON.parse(o.body.toString('utf8')).tries ?? [] : []; } catch { saved = []; }
     const recent = (Array.isArray(saved) ? saved : []).filter((t) => typeof t === 'number' && now - t < AMBIVO_SIGN_IN_WINDOW_MS);
     if (recent.length >= AMBIVO_SIGN_IN_LIMIT) return Math.ceil((recent[0] + AMBIVO_SIGN_IN_WINDOW_MS - now) / 60000);
     recent.push(now);
-    await stateObjects.put(ambivoTriesKey(uid), JSON.stringify({ tries: recent }), { contentType: 'application/json' });
+    await stateObjects.put(key, JSON.stringify({ tries: recent }), { contentType: 'application/json' });
     return 0;
   }
 
@@ -761,9 +901,12 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     catch (err) { log(`ambivo pending store: ${err.message}`); return null; }
   }
 
-  /** Keep a finished sign-in, or refuse it when the account is outside a partner sandbox. */
+  /**
+   * Keep a finished sign-in, or refuse it when the account is outside a partner sandbox.
+   * A private install keeps any company's session: its people work in their own company, on their own cluster.
+   */
   async function ambivoKeep(user, session) {
-    if (!session.sandbox) {
+    if (!session.sandbox && !config.private) {
       // A real company's session is ended at Ambivo straight away and never stored.
       await ambivoSignOut({ apiUrl: session.apiUrl, token: session.token, connectionId: session.connectionId, fetchImpl });
       log(`ambivo sign-in refused (not a partner sandbox): ${user.login}`);
@@ -771,9 +914,9 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     }
     const until = session.expiresAt * 1000;
     await ambivoSessions.save(user.id,
-      JSON.stringify({ token: session.token, apiUrl: session.apiUrl, expiresAt: session.expiresAt, connectionId: session.connectionId }),
+      JSON.stringify({ token: session.token, apiUrl: session.apiUrl, expiresAt: session.expiresAt, connectionId: session.connectionId, tenantId: session.tenantId }),
       { email: session.email, tenantName: session.tenantName, until });
-    log(`ambivo sign-in: ${user.login} to sandbox ${session.sandbox.partnerKey}`);
+    log(session.sandbox ? `ambivo sign-in: ${user.login} to sandbox ${session.sandbox.partnerKey}` : `ambivo sign-in: ${user.login} to company ${session.tenantId}`);
     return [200, { signedIn: true, email: session.email, tenantName: session.tenantName, until }];
   }
 
@@ -795,7 +938,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     let step;
     try {
       const tenantId = /^[A-Za-z0-9_-]{1,64}$/.test(String(body.tenantId ?? '')) ? String(body.tenantId) : undefined;
-      step = await startSignIn({ apiUrl: config.ambivoApi, email, password, tenantId, deviceId: `devstudio-${user.id}`, os: 'web', fetchImpl });
+      step = await startSignIn({ apiUrl: config.ambivoApi, email, password, tenantId, pickCompany: true, deviceId: `devstudio-${user.id}`, os: 'web', fetchImpl });
     } catch (err) { return ambivoFailure(user, err); }
     // The email has an account in more than one company: the dialog lists them and signs in again with one.
     if (step.pickCompany) return [200, { pickCompany: true, companies: step.pickCompany.companies }];
@@ -839,6 +982,99 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     await ambivoSessions.remove(user.id);
     log(`ambivo signed out: ${user.login}`);
     return true;
+  }
+
+  // ---- signing in to Dev Studio with an Ambivo account (server mode) ----------------------------
+  // Email and password, then the emailed code when Ambivo asks for one (ambivo-signin.mjs). The password
+  // goes to Ambivo in one request and is never kept or logged. Who may come in: access.decideAmbivo.
+  // The code step waits in pendingStore under "entry-<random id>"; the id rides in a signed cookie.
+  const ENTRY_COOKIE = 'ds_ambivo_entry';
+  const entryCookie = (pid) => cookie(ENTRY_COOKIE, pid ? sign({ pid, exp: Date.now() + AMBIVO_CODE_MS, scope: 'ambivo-entry' }, config.sessionSecret) : '',
+    { ...cookieBase, maxAge: pid ? AMBIVO_CODE_MS / 1000 : 0, path: '/auth' });
+  const entryKey = (pid) => `entry-${pid}`;
+  const ENTRY_CODE_TRIES = 5;   // wrong codes allowed for one emailed code
+
+  /** The two cookies a sign-in sets: the app session and the preview cookie. */
+  function sessionCookies({ uid, login, via, gid, gname }, sid) {
+    const ttl = config.sessionHours * 3600;
+    const iat = Date.now(), exp = iat + ttl * 1000;
+    const app = sign({ sid, uid, login, via, gid, gname, exp, iat, scope: 'app' }, config.sessionSecret);
+    const prev = sign({ uid, login, via, gid, gname, exp, iat, scope: 'preview' }, config.sessionSecret);
+    return [
+      cookie(SESSION, app, { ...cookieBase, maxAge: ttl }),
+      cookie('ds_preview', prev, { ...cookieBase, maxAge: ttl, domain: config.previewDomain }),
+    ];
+  }
+
+  /** A finished Ambivo sign-in: let the person in, or refuse. Returns [status, body, cookies]. */
+  async function entryFinish(session) {
+    const end = () => ambivoSignOut({ apiUrl: session.apiUrl, token: session.token, connectionId: session.connectionId, fetchImpl });
+    const decision = await access.decideAmbivo({ userid: session.userid, email: session.email }, ambivoRules);
+    if (!decision.ok) {
+      await end();
+      log(`sign-in refused (ambivo): ${session.email}${decision.paused ? ' (paused)' : ''}`);
+      const why = decision.paused ? 'Your access to Dev Studio is paused.'
+        : config.private ? 'This account cannot use this Dev Studio. Ask the person who runs it to add your email.'
+          : 'This account cannot use Dev Studio yet. Ask your Ambivo contact to add your email.';
+      return [403, { error: why, ...(decision.paused ? { paused: true } : {}) }, [entryCookie(null)]];
+    }
+    const user = { id: decision.gid, login: session.email };
+    // The same session also serves the assistant's Ambivo tools, so the person signs in once.
+    // ambivoKeep decides: a private install keeps it. Ambivo's own install keeps it only for a partner
+    // sandbox; any other company's account still comes in to Dev Studio, but its Ambivo token is ended
+    // at Ambivo straight away and nothing is stored. It signs in to its sandbox later, as before.
+    if (ambivoSessions) {
+      try { await ambivoKeep(user, session); }
+      catch (err) { log(`ambivo session store: ${err.message}`); await end(); }
+    } else await end();
+    const sid = randomBytes(16).toString('base64url');
+    log(`signed in (ambivo): ${session.email}`);
+    return [200, { ok: true }, [...sessionCookies({ uid: user.id, login: user.login, via: decision.via, gid: decision.gid, gname: decision.gname }, sid), entryCookie(null)]];
+  }
+
+  async function entryStart(body) {
+    const email = String(body.email ?? '').trim();
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!email || !password) return [400, { error: 'Enter your email and password.' }];
+    if (email.length > 100 || password.length > 128 || !/^[^@\s]+@[^@\s]+$/.test(email)) return [400, { error: 'Check the email and password.' }];
+    const wait = await ambivoTry(null, ambivoEntryTriesKey(email));
+    if (wait) return [429, { error: `Too many sign-in tries. Wait ${wait} minutes, then try again.` }];
+    let step;
+    try {
+      step = await startSignIn({ apiUrl: config.ambivoApi, email, password, deviceId: 'devstudio-entry', os: 'web', fetchImpl });
+    } catch (err) { return ambivoFailure({ login: email }, err); }
+    if (step.challenge) {
+      const pid = randomBytes(18).toString('base64url');
+      await pendingStore.save(entryKey(pid), JSON.stringify({ challenge: step.challenge, email }), { exp: Date.now() + AMBIVO_CODE_MS });
+      return [200, { needCode: true, destination: step.challenge.destination }, [entryCookie(pid)]];
+    }
+    return entryFinish(step.session);
+  }
+
+  async function entryCode(req, body) {
+    const c = verify(parseCookies(req.headers.cookie)[ENTRY_COOKIE], config.sessionSecret, { scope: 'ambivo-entry' });
+    const pid = typeof c?.pid === 'string' && /^[A-Za-z0-9_-]{24}$/.test(c.pid) ? c.pid : null;
+    const pending = pid ? await pendingGet(entryKey(pid)) : null;
+    if (!pending) return [400, { error: 'Sign in again to get a new code.', restart: true }, [entryCookie(null)]];
+    const code = String(body.code ?? '').replace(/\s+/g, '');
+    if (!/^\d{4,8}$/.test(code)) return [400, { error: 'Enter the code from the email. It has 6 digits.' }];
+    let step;
+    try {
+      step = await finishSignIn({ apiUrl: config.ambivoApi, challenge: pending.challenge, code, email: pending.email, fetchImpl });
+    } catch (err) {
+      // A wrong code can be typed again, up to ENTRY_CODE_TRIES times here (Ambivo counts them too).
+      // Anything else, or one wrong code too many, needs a new sign-in.
+      const tries = (Number.isInteger(pending.tries) ? pending.tries : 0) + 1;
+      const again = err.code === 'INVALID_MFA_CODE' && tries < ENTRY_CODE_TRIES;
+      if (again) await pendingStore.save(entryKey(pid), JSON.stringify({ challenge: pending.challenge, email: pending.email, tries }), { exp: pending.exp });
+      else await pendingStore.remove(entryKey(pid));
+      const [status, out] = ambivoFailure({ login: pending.email }, err);
+      if (again) return [status, out];
+      if (err.code === 'INVALID_MFA_CODE') return [400, { error: 'That code was wrong too many times. Sign in again to get a new code.', restart: true }, [entryCookie(null)]];
+      return [status, { ...out, restart: true }, [entryCookie(null)]];
+    }
+    await pendingStore.remove(entryKey(pid));
+    return entryFinish(step.session);
   }
 
   // ---- preview ------------------------------------------------------------------------------
@@ -889,10 +1125,11 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     const cookies = parseCookies(req.headers.cookie);
     const s = verify(cookies.ds_preview, config.sessionSecret, { scope: 'preview' });
     if (!s) {
-      return page(res, 401, 'Sign in', `<h2>Sign in to see this preview</h2><p><a href="${esc(config.publicUrl)}/auth/login">Sign in with GitHub</a>, then open the preview again from Dev Studio.</p>`);
+      return page(res, 401, 'Sign in', `<h2>Sign in to see this preview</h2><p><a href="${esc(config.publicUrl)}/">Sign in to Dev Studio</a>, then open the preview again from Dev Studio.</p>`);
     }
-    if (!(await access.stillAllowed(s, config.allowed))) {
-      return page(res, 403, 'Paused', '<h2>Your access to Dev Studio is paused</h2><p>Ask your Ambivo contact.</p>');
+    if (!(await access.stillAllowed(s, config.allowed, ambivoRules))) {
+      relay.revokeUser(String(s.uid));
+      return page(res, 403, 'Paused', `<h2>Your access to Dev Studio is paused</h2><p>${esc(askContact)}</p>`);
     }
     const id = m[1];
     // Caddy asks on every request the preview makes: answer from memory when the project is known.
@@ -928,9 +1165,22 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   // ---- sign-in (server mode) ----------------------------------------------------------------
   const redirectUri = () => `${config.publicUrl}/auth/callback`;
 
-  function login(req, res) {
+  /**
+   * /auth/login: sign in with GitHub. /auth/login?link=1: a person already signed in (with an Ambivo
+   * account) connects GitHub to push; the callback then saves the token for their session and changes nothing else.
+   */
+  async function login(req, res, url) {
+    const link = url.searchParams.get('link') === '1';
+    if (!github) return page(res, 404, 'Not found', '<h2>GitHub is off on this Dev Studio.</h2>');
+    let u = null;
+    if (link) {
+      u = currentUser(req);
+      if (!u || !(await access.stillAllowed(u.signed, config.allowed, ambivoRules))) {
+        return page(res, 401, 'Sign in', `<h2>Sign in to Dev Studio first</h2><p><a href="/">Sign in</a>, then connect GitHub.</p>`);
+      }
+    } else if (!githubSignIn) return page(res, 404, 'Not found', '<h2>Sign in with GitHub is off on this Dev Studio.</h2><p><a href="/">Sign in with your email</a>.</p>');
     const state = randomBytes(16).toString('base64url');
-    const st = sign({ state, exp: Date.now() + 10 * 60 * 1000, scope: 'oauth' }, config.sessionSecret);
+    const st = sign({ state, exp: Date.now() + 10 * 60 * 1000, scope: 'oauth', ...(u ? { link: u.sid } : {}) }, config.sessionSecret);
     res.writeHead(302, {
       Location: github.authorizeUrl(state, redirectUri()),
       'Set-Cookie': cookie('ds_oauth', st, { ...cookieBase, maxAge: 600, path: '/auth' }),
@@ -948,10 +1198,28 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     let who, tok;
     try {
       tok = await github.exchangeCode(url.searchParams.get('code'), redirectUri());
-      who = await github.whoami(tok.token);
+      if (!st.link) who = await github.whoami(tok.token);
     } catch (err) {
       log(`sign-in: ${err.message}`);
       return page(res, 502, 'Sign-in failed', `<h2>GitHub sign-in did not work</h2><p><a href="/auth/login">Try again</a>.</p>`, { 'Set-Cookie': clearState });
+    }
+    if (st.link) {
+      // Connecting GitHub: only for the session that asked. The session and its access stay as they are;
+      // the GitHub account is not checked against the access list, it only pushes.
+      const u = currentUser(req);
+      if (!u || u.sid !== st.link) {
+        return page(res, 400, 'GitHub not connected', '<h2>GitHub was not connected</h2><p><a href="/">Open Dev Studio</a> and try again.</p>', { 'Set-Cookie': clearState });
+      }
+      const ttl = config.sessionHours * 3600;
+      const tokenExp = Date.now() + Math.min(ttl, tok.expiresIn || ttl) * 1000;
+      try { await ghTokens.save(u.sid, JSON.stringify({ token: tok.token, exp: tokenExp }), { exp: tokenExp }); }
+      catch (err) {
+        log(`github token store: ${err.message}`);
+        return page(res, 502, 'GitHub not connected', '<h2>GitHub was not connected</h2><p><a href="/">Open Dev Studio</a> and try again.</p>', { 'Set-Cookie': clearState });
+      }
+      log(`github connected: ${u.login}`);
+      res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store', 'Set-Cookie': clearState });
+      return res.end();
     }
     const decision = await access.decide(who, config.allowed);
     if (!decision.ok) {
@@ -965,26 +1233,17 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     }
     const sid = randomBytes(16).toString('base64url');
     const ttl = config.sessionHours * 3600;
-    const exp = Date.now() + ttl * 1000;
     const tokenExp = Date.now() + Math.min(ttl, tok.expiresIn || ttl) * 1000;
     // Without it the partner is still signed in; a push then asks them to sign in again.
     try { await ghTokens.save(sid, JSON.stringify({ token: tok.token, exp: tokenExp }), { exp: tokenExp }); }
     catch (err) { log(`github token store: ${err.message}`); }
-    const iat = Date.now();
     // `via` = what let them in (an Access entry, or the floor list), checked again on every request.
     // gid/gname: the account (the user, or one of their orgs) that matched; it must still match later.
-    const by = { via: decision.via, gid: decision.gid, gname: decision.gname };
-    const app = sign({ sid, uid: who.id, login: who.login, ...by, exp, iat, scope: 'app' }, config.sessionSecret);
     // The preview cookie reaches p-<id>.<domain>. It opens previews only; it cannot call the API.
-    const prev = sign({ uid: who.id, login: who.login, ...by, exp, iat, scope: 'preview' }, config.sessionSecret);
     log(`signed in: ${who.login}`);
     res.writeHead(302, {
       Location: '/', 'Cache-Control': 'no-store',
-      'Set-Cookie': [
-        cookie(SESSION, app, { ...cookieBase, maxAge: ttl }),
-        cookie('ds_preview', prev, { ...cookieBase, maxAge: ttl, domain: config.previewDomain }),
-        clearState,
-      ],
+      'Set-Cookie': [...sessionCookies({ uid: who.id, login: who.login, via: decision.via, gid: decision.gid, gname: decision.gname }, sid), clearState],
     });
     res.end();
   }
@@ -1037,11 +1296,16 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   }
   const canPush = async () => !!(serverMode && github) || !!(await ghToken());
 
+  /** No GitHub token for this session. Someone who signed in with GitHub signs in again; anyone else connects GitHub. */
+  const noGitHubToken = (user) => (isAmbivoUser(user)
+    ? { error: 'Connect GitHub to push.', connectGitHub: true }
+    : { error: 'Sign in again to push to GitHub.', signIn: true });
+
   async function push(p, user, fullName) {
     let token, repo, local = false;
     if (serverMode) {
       token = await userToken(user);
-      if (!token) return [401, { error: 'Sign in again to push to GitHub.', signIn: true }];
+      if (!token) return [401, noGitHubToken(user)];
       const repos = await github.listRepos(token);
       repo = repos.find((r) => r.fullName.toLowerCase() === String(fullName || '').toLowerCase());
       if (!repo) return [400, { error: 'Dev Studio cannot reach that repository. Install the Dev Studio app on it first.' }];
@@ -1175,6 +1439,247 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     emit(id, { kind: 'phases' });
     if (files) files.save(id).catch((err) => log(`project ${id}: saving files: ${err.message}`));
     return entry;
+  }
+
+  // ---- importing a project from a zip ------------------------------------------------------
+  const CERTIFICATE_NOTE = 'The review certificate in the zip was removed. Submit the app for review here.';
+  const PLAIN_NOTE = 'This file has no Ambivo app in it. Dev Studio imported it as a plain project. Dev Studio cannot review or install it.';
+  // Upload links (importlinks.mjs): server mode with the S3 state bucket only.
+  const importLinks = serverMode && objects?.presignPut
+    ? createImportLinks({ objects, tmpDir: join(config.data, 'tmp', 'imports'), log }) : null;
+  if (importLinks) {
+    importLinks.sweep().catch((err) => log(`import sweep: ${err.message}`));
+    setInterval(() => importLinks.sweep().catch((err) => log(`import sweep: ${err.message}`)), SWEEP_EVERY_MS).unref();
+  }
+  // At most IMPORTS_AT_ONCE imports run on this server, and one per person: each holds its zip (up to
+  // importMax) in memory while it unpacks, one file at a time.
+  const IMPORTS_AT_ONCE = 2;
+  const importsBy = new Set();   // user ids with an import running
+
+  /** Put the files in the new project's /work: a tar streamed to the driver, one file at a time. */
+  async function unpack(id, buf, plan, onFile) {
+    if (!driver.unpackTar) {
+      for (const e of plan.entries) {
+        const r = finalContent(e.path, await unpackEntry(buf, e));
+        onFile(e.path, r.content, r);
+        await driver.writeFile(id, `/work/${e.path}`, r.content);
+      }
+      return;
+    }
+    const child = driver.unpackTar(id);
+    let err = '';
+    child.stderr?.on('data', (c) => { err = (err + c).slice(-300); });
+    let exited = false;
+    const closed = new Promise((resolve, reject) => {
+      child.on('error', (e) => { exited = true; reject(e); });
+      child.on('close', (code) => { exited = true; return code === 0 ? resolve() : reject(new Error(`unpacking: exit ${code} ${err}`.trim())); });
+    });
+    closed.catch(() => {});   // read below; a refusal of the zip may come first
+    child.stdin.on('error', () => {});   // tar exiting early shows as its exit code
+    try {
+      for await (const chunk of importTar(buf, plan, { onFile })) {
+        if (exited) break;   // tar stopped: its exit code says why
+        if (!child.stdin.write(chunk)) {
+          // Wait for tar to take more (only one file is in memory at a time), or for it to stop.
+          await Promise.race([new Promise((r) => child.stdin.once('drain', r)), closed.then(() => {}, () => {})]);
+        }
+      }
+      child.stdin.end();
+    } catch (e) {
+      child.stdin.destroy?.();
+      throw e;
+    }
+    await closed;
+  }
+
+  /** A brief file that came in the zip (brief/<name>) as a record entry, or null when it would not pass as an upload. */
+  function importedBrief(name, content, have, at) {
+    try {
+      const info = checkBrief(name, content, have);
+      if (info.name !== name) return null;
+      return { name, type: info.type, size: info.size, at };
+    } catch { return null; }
+  }
+
+  /** "2 files were left out: .env files and Git history." */
+  function leftOutNote(n, kinds) {
+    const list = kinds.length > 1 ? `${kinds.slice(0, -1).join(', ')} and ${kinds[kinds.length - 1]}` : kinds[0];
+    return `${n} ${n === 1 ? 'file was' : 'files were'} left out: ${list}.`;
+  }
+
+  /** Before any import: Dev Studio ready, the assistant allowed here, and the person's key for it saved
+   *  (the zip cannot carry one). The new-app form's checks. Returns [status, body] to refuse, or null. */
+  async function importRefusal(user, assistant) {
+    if (notReady()) return [409, { error: notReady(), notReady: true }];
+    if (assistant === 'codex' && driver.kind === 'local') return [400, { error: 'Codex works in the hosted Dev Studio only. Choose Claude Code.' }];
+    const provider = assistant === 'codex' ? 'openai' : 'claude';
+    if (!(await (provider === 'openai' ? openai : keys).has(user.id)) && !(provider === 'claude' && ownLogin())) {
+      return [400, { error: `Enter your ${KEY_NAME[provider]}.`, needKey: true, provider }];
+    }
+    const mine = (await store.list(user.id)).filter((p) => owns(user, p));
+    if (mine.length >= importQuota.projects) {
+      return [409, { error: `You have ${mine.length} ${mine.length === 1 ? 'app' : 'apps'}. Delete an app you no longer need, then import the file again.` }];
+    }
+    return null;
+  }
+
+  /** Room for `need` more bytes: this person's imported total, and the disk. Returns [status, body] or null. */
+  async function roomRefusal(user, need, download = 0) {
+    const mine = (await store.list(user.id)).filter((p) => owns(user, p));
+    const used = mine.reduce((n, p) => n + (Number(p.imported?.bytes) || 0), 0);
+    if (used + need > importQuota.bytes) {
+      const gb = (x) => `${Math.round((x / 1024 ** 3) * 10) / 10} GB`;
+      return [413, { error: `Your imported apps can hold ${gb(importQuota.bytes)} in all. You have ${gb(used)}, and this file needs ${gb(need)}. Delete an imported app you no longer need, then import the file again.` }];
+    }
+    let free = Infinity;
+    try { free = await diskFreeFn(join(config.data)); } catch (err) { log(`import: free space: ${err.message}`); }
+    if (free < need + download + importQuota.reserveBytes) {
+      log(`import: refused for disk space (${Math.round(free / 1048576)} MB free, ${Math.round((need + download) / 1048576)} MB needed)`);
+      return [507, { error: `Dev Studio is short of disk space. Import the file again later. If it fails again, ${askContact.charAt(0).toLowerCase()}${askContact.slice(1)}` }];
+    }
+    return null;
+  }
+  const busyRefusal = (user) => (importsBy.has(user.id)
+    ? [429, { error: 'Your other import is still running. Wait for it to finish, then import this file.' }]
+    : importsBy.size >= IMPORTS_AT_ONCE ? [429, { error: 'Dev Studio is busy with other imports. Wait one minute, then import the file again.' }] : null);
+  /** Run fn in one of the import slots (one per person, IMPORTS_AT_ONCE per server). */
+  async function inImportSlot(user, fn) {
+    const busyNow = busyRefusal(user);
+    if (busyNow) return busyNow;
+    importsBy.add(user.id);
+    try { return await fn(); } finally { importsBy.delete(user.id); }
+  }
+  // Control characters and the invisible marks that change how text reads are dropped from a name.
+  // eslint-disable-next-line no-control-regex
+  const plainName = (s) => String(s || '').replace(/[\x00-\x1f\x7f​-‏‪-‮⁦-⁩]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const tooLargeText = (max) => `This file is larger than ${Math.round(max / (1 << 20))} MB. Remove large files such as videos from the project, then download it again.`;
+  const assistantOf = (v) => (v === 'codex' ? 'codex' : 'claude');
+
+  /**
+   * POST /api/projects/import: a new project, owned by `user`, from a zip sent as the request body
+   * (up to importMax). Answers [status, body].
+   */
+  async function importProject(req, url, user) {
+    const assistant = assistantOf(url.searchParams.get('assistant'));
+    const refused = await importRefusal(user, assistant);
+    if (refused) return refused;
+    const tooLarge = tooLargeText(importMax);
+    if (Number(req.headers['content-length'] || 0) > importMax) return [413, { error: tooLarge, ...(importLinks ? { useLink: true } : {}) }];
+    return inImportSlot(user, async () => {
+      const fileName = cleanFileName(url.searchParams.get('file'));
+      const buf = await readRaw(req, importMax, tooLarge);
+      if (!buf.length) return [400, { error: 'Choose the zip file to import.' }];
+      return importFrom(user, { src: buf, bytes: buf.length, fileName, typedName: url.searchParams.get('name'), assistant, limits: IMPORT_LIMITS });
+    });
+  }
+
+  /** POST /api/projects/import/link: an upload link for a zip over importMax. Answers [status, body]. */
+  async function importLink(req, user) {
+    if (!importLinks) return [404, { error: 'Upload links work in the hosted Dev Studio only. Choose a file up to 50 MB.' }];
+    let body;
+    try { body = await readBody(req, 10000); } catch { return [400, { error: 'Choose the zip file to import.' }]; }
+    const assistant = assistantOf(body.assistant);
+    const refused = await importRefusal(user, assistant);
+    if (refused) return refused;
+    const size = Number(body.size);
+    if (!Number.isInteger(size) || size <= 0) return [400, { error: 'Choose the zip file to import.' }];
+    if (size > LINK_MAX) return [413, { error: tooLargeText(LINK_MAX) }];
+    const busyNow = busyRefusal(user);
+    if (busyNow) return busyNow;
+    const noRoom = await roomRefusal(user, size, size);   // an unpacked app is at least about its zip's size
+    if (noRoom) return noRoom;
+    try {
+      const out = await importLinks.issue({ uid: user.id, file: cleanFileName(body.file), size, name: plainName(body.name), assistant });
+      log(`import link ${out.ticket.slice(0, 13)}: made for user ${user.id} (${Math.round(size / (1 << 20))} MB)`);
+      return [200, out];
+    } catch (err) {
+      if (err instanceof LinkError) return [err.status, { error: err.message, ...err.extra }];
+      log(`import link: making a link: ${err.message}`);
+      return [502, { error: 'Dev Studio could not make an upload link. Wait one minute, then import the file again.' }];
+    }
+  }
+
+  /** POST /api/projects/import/link/<ticket>: import the zip uploaded through that link. Answers [status, body]. */
+  async function importLinked(user, ticket) {
+    if (!importLinks) return [404, { error: 'Not found' }];
+    return inImportSlot(user, async () => {
+      let claimed;
+      // The person's checks run before the ticket is taken: a refusal (no key, too many apps, no room)
+      // leaves the upload in place, so the person can fix it and press Import again within the hour.
+      const check = async (rec) => (await importRefusal(user, rec.assistant)) || (await roomRefusal(user, 0, rec.size));
+      try { claimed = await importLinks.claim(user.id, ticket, check); } catch (err) {
+        if (err instanceof LinkError) return [err.status, { error: err.message, ...err.extra }];
+        log(`import link ${String(ticket).slice(0, 13)}: claim: ${err.message}`);
+        return [502, { error: 'Dev Studio could not read the uploaded file. Wait one minute, then press Import again.' }];
+      }
+      if (claimed.refused) return claimed.refused;
+      const { rec, versionId } = claimed;
+      let file = null, reader = null;
+      try {
+        file = await importLinks.download(ticket, rec.size, versionId);
+        reader = await fileReader(file);
+        return await importFrom(user, { src: reader, bytes: rec.size, fileName: rec.file, typedName: rec.name, assistant: rec.assistant, limits: LINK_LIMITS });
+      } catch (err) {
+        if (err instanceof LinkError) return [err.status, { error: err.message, ...err.extra }];
+        if (err instanceof ImportError) throw err;
+        log(`import link ${ticket.slice(0, 13)}: ${err.message}`);
+        return [502, { error: 'Dev Studio could not read the uploaded file. Import the file again.' }];
+      } finally {
+        await reader?.close().catch(() => {});
+        if (file) { try { unlinkSync(file); } catch { /* gone */ } }
+        await importLinks.remove(ticket);   // success or failure: every version of the upload goes
+      }
+    });
+  }
+
+  /** The import itself, from a Buffer or a file reader that passed the person's checks. Answers [status, body]. */
+  async function importFrom(user, { src, bytes, fileName, typedName, assistant, limits }) {
+    const plan = await planImport(src, limits);   // ImportError: a sentence for the page. Nothing is made yet.
+    const unpacked = plan.entries.reduce((n, e) => n + e.size, 0);
+    const noRoom = await roomRefusal(user, unpacked);
+    if (noRoom) return noRoom;
+    const name = plainName(typedName) || nameFromFile(fileName) || 'Imported app';
+    const newId = randomBytes(6).toString('hex');
+    const at = Date.now();
+    let certificateRemoved = false;
+    const briefs = [];
+    const onFile = (path, content, r) => {
+      if (r.certificateRemoved) certificateRemoved = true;
+      const m = /^brief\/([^/]+)$/.exec(path);
+      if (!m || briefs.length >= 10) return;
+      const b = importedBrief(m[1], content, briefs, at);
+      if (b) briefs.push(b);
+    };
+    // The files go in first, and the project is listed only once they are there: a message cannot start
+    // in a half-unpacked project.
+    try {
+      await driver.create(newId, config.image, { name });
+      await unpack(newId, src, plan, onFile);
+    } catch (err) {
+      await driver.remove(newId).catch((e) => log(`import ${newId}: removing the half-made project: ${e.message}`));
+      if (err instanceof ImportError) throw err;
+      log(`import ${newId}: ${err.message}`);
+      return [500, { error: `Dev Studio could not set up the project. Import the file again. If it fails again, ${askContact.charAt(0).toLowerCase()}${askContact.slice(1)}` }];
+    }
+    // brief/<name>.pdf.txt is the text copy Dev Studio made of brief/<name>.pdf: it goes with that entry.
+    const names = new Set(plan.entries.map((e) => e.path));
+    const brief = briefs.filter((b) => !(b.type === 'txt' && /\.(pdf|docx)\.txt$/i.test(b.name) && names.has(`brief/${b.name.slice(0, -4)}`)))
+      .map((b) => (b.type !== 'txt' && names.has(`brief/${b.name}.txt`) ? { ...b, text: `${b.name}.txt` } : b));
+    const count = plan.entries.length;
+    await store.create({ id: newId, name, created: at, owner: { id: user.id, login: user.login }, ...(assistant === 'codex' ? { assistant } : {}),
+      imported: { file: fileName, files: count, bytes: unpacked, leftOut: plan.leftOut, certificateRemoved, ambivoApp: plan.ambivoApp, at }, ...(brief.length ? { brief } : {}) });
+    // The file name and count only: never the files' contents.
+    emit(newId, { kind: 'note', imported: { file: fileName, files: count }, text: `Imported from ${fileName}: ${count} ${count === 1 ? 'file' : 'files'}.` });
+    if (plan.leftOut) emit(newId, { kind: 'note', text: leftOutNote(plan.leftOut, plan.leftOutKinds) });
+    if (certificateRemoved) emit(newId, { kind: 'note', text: CERTIFICATE_NOTE });
+    if (!plan.ambivoApp) emit(newId, { kind: 'note', text: PLAIN_NOTE });
+    log(`project ${newId}: imported ${count} files from a zip (${Math.round(bytes / 1024)} KB), ${plan.leftOut} left out${plan.ambivoApp ? '' : ', no Ambivo app'}`);
+    // A plan (docs/PHASES.md) in the zip makes this a project built in phases, as after a first conversation.
+    try { await syncPhases(newId, null); } catch (err) { log(`project ${newId}: phases: ${err.message}`); }
+    // Saved to storage now, so the import is there after a restart or on another server.
+    if (files) await files.save(newId).catch((err) => log(`project ${newId}: saving files: ${err.message}`));
+    return [201, { id: newId, name, files: count, leftOut: plan.leftOut, certificateRemoved, ambivoApp: plan.ambivoApp,
+      ...(plan.ambivoApp ? {} : { notice: PLAIN_NOTE }) }];
   }
 
   // ---- phases -------------------------------------------------------------------------------
@@ -1388,13 +1893,14 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
    * that frozen copy, never the partner's own container (where a process they started could read the client
    * admin's session). The container is removed afterwards.
    */
-  async function runReviewed(codeSha256, short, argv, env) {
-    const obj = await stateObjects.get(reviewTarKey(codeSha256));
+  async function runReviewed(codeSha256, short, argv, env, { key = reviewTarKey(codeSha256) } = {}) {
+    const obj = await stateObjects.get(key);
     if (!obj) return { code: 1, out: '', err: 'Error: The reviewed copy of this version is missing. Submit the app for review again.' };
     const cid = `deploy-${short}`;
     await driver.remove(cid).catch(() => {});
     try {
-      await driver.create(cid, config.image, { npmCache: 'ds-review-npm-cache' });
+      // Its own npm cache, removed with it: a client's install shares nothing with reviews or other deploys.
+      await driver.create(cid, config.image);
       const untar = await new Promise((resolve) => {
         const c = driver.exec(cid, ['sh', '-c', 'mkdir -p /work/app && tar -xf - -C /work/app'], { workdir: '/work', interactive: true });
         let err = '';
@@ -1449,14 +1955,36 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       update, emit, publicUrl: publicOrigin,
     },
   }) : null;
-  const DEPLOY_ROUTE = /^\/deploy\/([A-Za-z0-9_-]{43})(?:\/(info|sign-in|verify|client|install|cancel))?$/;
+  const DEPLOY_ROUTE = /^\/deploy\/([A-Za-z0-9_-]{43})(?:\/(info|sign-in|verify|install|cancel))?$/;
+
+  // ---- marketplace: publish a reviewed version; any admin on this cluster installs it (market.mjs) ----
+  const market = serverMode && deploySessions && deployPending ? createMarket({
+    stateObjects, sessions: deploySessions, pending: deployPending, config, fetchImpl, log,
+    app: {
+      getProject: (pid) => store.get(pid, { refresh: true }), ownerId, ambivoSession: (uid) => (ambivoSessions ? ambivoSession(uid) : null),
+      prepare, sh: (pid, cmd) => driver.sh(pid, cmd, { workdir: '/work' }), isBusy: (pid) => busy.has(pid),
+      aboutRefusal: (pid) => aboutRefusal(pid, 'Publishing'), certificateRefusal, runReviewed,
+      update, emit, publicUrl: publicOrigin,
+    },
+  }) : null;
+  const MARKET_ROUTE = /^\/market\/install\/([A-Za-z0-9_-]{6,64})(?:\/(info|sign-in|verify|install|cancel))?$/;
+  // One browser's visit to the install page. __Host-: only this exact host may set it.
+  const MARKET_COOKIE = cookieBase.secure ? '__Host-ds_market' : 'ds_market';
 
   // ---- requests -----------------------------------------------------------------------------
-  const ROUTE = new RegExp(`^/api/projects(?:/(${ID}))?(?:/(events|messages|download|keys|preview|push|share|brief|phases|datamodel|settings|guide|teardown|deploy|jobs|review))?(?:/([a-z][a-z0-9-]{0,39})/(start|approve|reopen|screens))?$`);
+  const ROUTE = new RegExp(`^/api/projects(?:/(${ID}))?(?:/(events|messages|download|keys|preview|push|share|brief|phases|datamodel|settings|guide|teardown|deploy|jobs|review|market))?(?:/([a-z][a-z0-9-]{0,39})/(start|approve|reopen|screens))?$`);
 
   async function handler(req, res) {
     const url = new URL(req.url, 'http://x');
     try {
+      // A project's model calls through the key relay. First, in every mode: the token in the request is the
+      // only key (no cookies, no sign-in), and a container reaches this host under a name the laptop checks
+      // below would refuse (host.docker.internal).
+      if (url.pathname.startsWith('/key-relay/')) {
+        const km = url.pathname.match(RELAY_ROUTE);
+        if (km) return await relay.handle(req, res, km[1], km[2], url.search.slice(1));
+        return json(res, url.pathname === '/key-relay/ping' ? 200 : 404, url.pathname === '/key-relay/ping' ? { ok: true } : { error: 'Not found' });
+      }
       // Laptop mode: a share link is http://s-<id>.localhost:<port>/ (browsers send *.localhost here).
       if (!serverMode) {
         const sh = String(req.headers.host || '').toLowerCase().match(new RegExp(`^s-(${ID})\\.localhost(?::\\d+)?$`));
@@ -1465,7 +1993,10 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       // Laptop mode has no sign-in, and a run can do anything in the project: refuse other sites and rebound hosts.
       if (!serverMode && !localRequestAllowed(req)) return json(res, 403, { error: 'Open Dev Studio at http://localhost.' });
       // ...and anything that does not come from this machine's own loopback needs the secret in Dev Studio's link.
-      if (!serverMode && !isLoopback(req.socket?.remoteAddress)) {
+      // With the Docker driver, project containers reach this computer's loopback too (Docker Desktop's
+      // host.docker.internal arrives as 127.0.0.1, with any Host header they like), so there loopback is
+      // not trusted: only the key relay above takes no secret.
+      if (!serverMode && !(driver.kind !== 'docker' && isLoopback(req.socket?.remoteAddress))) {
         const given = url.searchParams.get('token');
         if (req.method === 'GET' && given !== null && sameSecret(given, accessToken)) {
           url.searchParams.delete('token');
@@ -1476,11 +2007,13 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
           return res.end();
         }
         if (!sameSecret(parseCookies(req.headers.cookie)[ACCESS_COOKIE], accessToken)) {
-          if (url.pathname.startsWith('/api/')) return json(res, 401, { error: 'Open Dev Studio with its link. Run docker logs ambivo-devkit to see it.' });
+          const where = driver.kind === 'docker'
+            ? `<p>It is in the terminal where you started Dev Studio: the line that starts with http://localhost:${esc(config.port)}/?token=</p>`
+            : '<p>To see the link, run this in a terminal on your computer:</p><pre>docker logs ambivo-devkit</pre><p>Open the line that starts with http://localhost:4300/?token=</p>';
+          if (url.pathname.startsWith('/api/')) return json(res, 401, { error: driver.kind === 'docker' ? 'Open Dev Studio with the link it printed when it started.' : 'Open Dev Studio with its link. Run docker logs ambivo-devkit to see it.' });
           return page(res, 401, 'Open Dev Studio with its link',
             '<h2>Open Dev Studio with its link</h2><p>The first time, open Dev Studio with the link it printed when it started. '
-            + 'Your browser remembers it after that.</p><p>To see the link, run this in a terminal on your computer:</p>'
-            + '<pre>docker logs ambivo-devkit</pre><p>Open the line that starts with http://localhost:4300/?token=</p>');
+            + `Your browser remembers it after that.</p>${where}`);
         }
       }
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
@@ -1500,8 +2033,18 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
           return json(res, 403, { error: 'This request did not come from the Dev Studio page.' });
         }
         if (apply && await apply.handle(req, res, url)) return;
-        if (req.method === 'GET' && url.pathname === '/auth/login') return login(req, res);
-        if (req.method === 'GET' && url.pathname === '/auth/callback') return await callback(req, res, url);
+        if (req.method === 'GET' && url.pathname === '/auth/login') return await login(req, res, url);
+        if (req.method === 'GET' && url.pathname === '/auth/callback') {
+          if (!github) return page(res, 404, 'Not found', '<h2>GitHub is off on this Dev Studio.</h2>');
+          return await callback(req, res, url);
+        }
+        // Sign in with an Ambivo account: no session needed. Same-origin only, as every POST here.
+        if (req.method === 'POST' && (url.pathname === '/auth/ambivo/start' || url.pathname === '/auth/ambivo/code')) {
+          let body;
+          try { body = await readBody(req, 10000); } catch { return json(res, 400, { error: 'Enter your email and password.' }); }
+          const [code, out, set = []] = url.pathname === '/auth/ambivo/start' ? await entryStart(body || {}) : await entryCode(req, body || {});
+          return json(res, code, out, set.length ? { 'Set-Cookie': set } : {});
+        }
         if (req.method === 'POST' && url.pathname === '/auth/logout') return await logout(req, res);
         if (req.method === 'GET' && url.pathname === '/auth/preview-check') return await previewCheck(req, res);
       }
@@ -1518,12 +2061,74 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         if (act === 'info' && req.method === 'GET') out = await deploy.info(secret);
         else if (act === 'sign-in' && req.method === 'POST') out = await deploy.signIn(secret, await readBody(req));
         else if (act === 'verify' && req.method === 'POST') out = await deploy.verify(secret, await readBody(req));
-        else if (act === 'client' && req.method === 'POST') out = await deploy.chooseClient(secret, await readBody(req));
         else if (act === 'install' && req.method === 'POST') out = await deploy.install(secret, await readBody(req));
         else if (act === 'cancel' && req.method === 'POST') out = await deploy.cancel(secret);
         else out = [405, { error: 'Not allowed' }];
         res.setHeader('Referrer-Policy', 'no-referrer');
         return json(res, out[0], out[1]);
+      }
+      // The marketplace install page: reusable, for any admin on this cluster. No Dev Studio sign-in.
+      // The app list and the company's installed apps: same sign-in, scope BROWSE.
+      if (market && /^\/market(?:\/installed)?\/?$/.test(url.pathname) && req.method === 'GET') {
+        const visit = parseCookies(req.headers.cookie)[MARKET_COOKIE] || '';
+        // Signed out on the installed page: go to the list page's sign-in, which comes back here.
+        if (url.pathname.startsWith('/market/installed') && !(await market.browseSignedIn(visit))) {
+          res.writeHead(302, { Location: '/market?then=installed', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+          return res.end();
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
+          'Referrer-Policy': 'no-referrer' });
+        return res.end(readFileSync(join(HERE, 'public', 'market-list.html')));
+      }
+      const ma = market && url.pathname.match(/^\/market\/api\/(info|sign-in|verify|cancel|apps|installed)$/);
+      if (ma) {
+        const visit = parseCookies(req.headers.cookie)[MARKET_COOKIE] || '';
+        const act = ma[1];
+        let out;
+        try {
+          if (act === 'info' && req.method === 'GET') out = await market.browseInfo(visit);
+          else if (act === 'apps' && req.method === 'GET') out = await market.apps(visit);
+          else if (act === 'installed' && req.method === 'GET') out = await market.installed(visit);
+          else if (act === 'sign-in' && req.method === 'POST') out = await market.signIn(BROWSE, visit, await readBody(req, 10000));
+          else if (act === 'verify' && req.method === 'POST') out = await market.verify(BROWSE, visit, await readBody(req, 10000));
+          else if (act === 'cancel' && req.method === 'POST') out = await market.cancel(BROWSE, visit);
+          else out = [405, { error: 'Not allowed' }];
+        } catch (err) {
+          if (err instanceof SyntaxError) out = [400, { error: 'The request could not be read. Reload the page and try again.' }];
+          else throw err;
+        }
+        const headers = { 'Referrer-Policy': 'no-referrer' };
+        if (out[2] && out[2] !== visit) {
+          headers['Set-Cookie'] = cookie(MARKET_COOKIE, out[2], { secure: cookieBase.secure, sameSite: 'Strict', maxAge: 3600 });
+        }
+        return json(res, out[0], out[1], headers);
+      }
+      const mm = market && url.pathname.match(MARKET_ROUTE);
+      if (mm) {
+        const [, listingId, act] = mm;
+        if (!act && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
+            'Referrer-Policy': 'no-referrer' });
+          return res.end(readFileSync(join(HERE, 'public', 'market.html')));
+        }
+        const visit = parseCookies(req.headers.cookie)[MARKET_COOKIE] || '';
+        let out;
+        try {
+          if (act === 'info' && req.method === 'GET') out = await market.info(listingId, visit);
+          else if (act === 'sign-in' && req.method === 'POST') out = await market.signIn(listingId, visit, await readBody(req, 10000));
+          else if (act === 'verify' && req.method === 'POST') out = await market.verify(listingId, visit, await readBody(req, 10000));
+          else if (act === 'install' && req.method === 'POST') out = await market.install(listingId, visit, await readBody(req, 50000));
+          else if (act === 'cancel' && req.method === 'POST') out = await market.cancel(listingId, visit);
+          else out = [405, { error: 'Not allowed' }];
+        } catch (err) {
+          if (err instanceof SyntaxError) out = [400, { error: 'The request could not be read. Reload the page and try again.' }];
+          else throw err;
+        }
+        const headers = { 'Referrer-Policy': 'no-referrer' };
+        if (out[2] && out[2] !== visit) {
+          headers['Set-Cookie'] = cookie(MARKET_COOKIE, out[2], { secure: cookieBase.secure, sameSite: 'Strict', maxAge: 3600 });
+        }
+        return json(res, out[0], out[1], headers);
       }
       // The check page an app's About page links to. Public: anyone holding the app may check it.
       const vm = url.pathname.match(/^\/verify\/(AMB-[0-9A-Z]{4}-[0-9A-Z]{4})(\.json)?$/);
@@ -1572,17 +2177,25 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       }
 
       const user = currentUser(req);
-      if (!user) return json(res, 401, { error: 'Sign in to continue.', signIn: true, sessionEnded: true, ...(apply ? { canApply: true } : {}) });
-      if (serverMode && !(await access.stillAllowed(user.signed, config.allowed))) {
-        return json(res, 401, { error: 'Your access to Dev Studio is paused. Ask your Ambivo contact.', signIn: true, sessionEnded: true, paused: true });
+      if (!user) {
+        // /api/me also says which ways in this Dev Studio offers. signIn stays truthy for the page's check.
+        const me = req.method === 'GET' && url.pathname === '/api/me'
+          ? { signedIn: false, server: true, trialNotice: !!config.trialNotice, signIn: { github: githubSignIn, ambivo: true } } : { signIn: true };
+        return json(res, 401, { error: 'Sign in to continue.', sessionEnded: true, ...me, ...(apply ? { canApply: true } : {}) });
+      }
+      if (serverMode && !(await access.stillAllowed(user.signed, config.allowed, ambivoRules))) {
+        relay.revokeUser(user.id);
+        return json(res, 401, { error: `Your access to Dev Studio is paused. ${askContact}`, signIn: true, sessionEnded: true, paused: true });
       }
       renewSession(res, user);
 
       if (req.method === 'GET' && url.pathname === '/api/me') {
         return json(res, 200, {
           mode: serverMode ? 'server' : 'laptop', login: serverMode ? user.login : null, admin: serverMode && isAdmin(user),
+          trialNotice: serverMode && !!config.trialNotice,
           local: driver.kind === 'local', projectsRoot: driver.kind === 'local' ? driver.root : undefined,
           claudeSignedIn: ownLogin(),
+          importLinks: !!importLinks,
           ...(driver.kind === 'local' && config.checks ? { setup: { ...(setup || {}), checking: !!setupRun } } : {}),
           keyed: await keys.has(user.id), openaiKeyed: await openai.has(user.id), canPush: await canPush(), installUrl: github?.installUrl || null,
           ...(serverMode && ambivoSessions ? { ambivo: await ambivoStatus(user.id) } : {}),
@@ -1619,6 +2232,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         }
         if (req.method === 'DELETE') {
           const provider = url.searchParams.get('provider') === 'openai' ? 'openai' : 'claude';
+          // A deleted key stops working at once, also for a run that is still going.
+          relay.revokeUser(user.id, provider === 'openai' ? 'openai' : 'anthropic');
           return json(res, 200, { deleted: await (provider === 'openai' ? openai : keys).remove(user.id), provider });
         }
         return json(res, 405, { error: 'Not allowed' });
@@ -1636,12 +2251,20 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         return json(res, 200, { repos: await localGitHub.listUserRepos(token), installUrl: null, local: true });
       }
       if (req.method === 'GET' && url.pathname === '/api/github/repos') {
-        if (!serverMode || !github) return json(res, 404, { error: 'Not found' });
+        if (serverMode && !github) return json(res, 404, { error: 'Pushing to GitHub is off on this Dev Studio.', pushOff: true });
+        if (!serverMode) return json(res, 404, { error: 'Not found' });
         const token = await userToken(user);
-        if (!token) return json(res, 401, { error: 'Sign in again to push to GitHub.', signIn: true });
+        if (!token) return json(res, 401, noGitHubToken(user));
         return json(res, 200, { repos: await github.listRepos(token), installUrl: github.installUrl });
       }
 
+      if (url.pathname === '/api/projects/import' || url.pathname.startsWith('/api/projects/import/')) {
+        if (req.method !== 'POST') return json(res, 405, { error: 'Not allowed' });
+        const lm2 = url.pathname.match(/^\/api\/projects\/import\/link(?:\/([0-9a-f-]{1,60}))?$/);
+        if (url.pathname !== '/api/projects/import' && !lm2) return json(res, 404, { error: 'Not found' });
+        const [code, out] = !lm2 ? await importProject(req, url, user) : lm2[1] ? await importLinked(user, lm2[1]) : await importLink(req, user);
+        return json(res, code, out);
+      }
       const m = url.pathname.match(ROUTE);
       if (!m) return json(res, 404, { error: 'Not found' });
       const [, id, sub, phaseId, phaseAction] = m;
@@ -1732,6 +2355,17 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         if (req.method === 'GET') return json(res, 200, deploy.status(p));
         if (req.method === 'POST') { const [code, out] = await deploy.mint(p, user); return json(res, code, out); }
         if (req.method === 'DELETE') { const [code, out] = await deploy.revoke(p, String(url.searchParams.get('link') || '')); return json(res, code, out); }
+        return json(res, 405, { error: 'Not allowed' });
+      }
+      if (sub === 'market') {
+        if (!market) return json(res, 404, { error: 'Publishing to the marketplace works in the hosted Dev Studio only.' });
+        if (req.method === 'GET') { const [code, out] = await market.status(p); return json(res, code, out); }
+        if (req.method === 'POST') {
+          let body;
+          try { body = await readBody(req, 20000); } catch { return json(res, 400, { error: 'The text is too long. Make the description shorter.' }); }
+          const [code, out] = await market.publish(p, user, body || {});
+          return json(res, code, out);
+        }
         return json(res, 405, { error: 'Not allowed' });
       }
       if (sub === 'jobs') { const [code, out] = await jobsRoute(id, p, req, url); return json(res, code, out); }
@@ -1944,7 +2578,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         return;
       }
       if (sub === 'push' && req.method === 'POST') {
-        if (!(serverMode && github) && !localGitHub) return json(res, 404, { error: 'Not found' });
+        if (serverMode && !github) return json(res, 404, { error: 'Pushing to GitHub is off on this Dev Studio.', pushOff: true });
+        if (!serverMode && !localGitHub) return json(res, 404, { error: 'Not found' });
         if (busy.has(id)) return json(res, 409, { error: 'The assistant is working. Push when it finishes.' });
         await prepare(id);
         const refused = await aboutRefusal(id, 'Pushing to GitHub');
@@ -1978,16 +2613,18 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         if (files) await files.remove(id);
         ambivoTokens.delete(id);
         previewOk.delete(id);
+        relay.revokeProject(id);
+        relayReached.delete(id);
         return json(res, 200, { deleted: id });
       }
       return json(res, 405, { error: 'Not allowed' });
     } catch (err) {
-      if (err instanceof BriefError && !res.headersSent) return json(res, err.status, { error: err.message });
+      if ((err instanceof BriefError || err instanceof ImportError) && !res.headersSent) return json(res, err.status, { error: err.message });
       log(`error ${req.method} ${url.pathname}: ${err.message}`);
       if (res.headersSent) return res.end();
       return json(res, 500, { error: err.message });
     }
   }
 
-  return { handler, projects, store, shares: share, busy, previewOk, stopIdle, lastActive, restoreShares, partnerSource, accessToken };
+  return { handler, projects, store, shares: share, importLinks, busy, previewOk, stopIdle, lastActive, restoreShares, partnerSource, accessToken };
 }
