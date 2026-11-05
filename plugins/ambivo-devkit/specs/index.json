@@ -121,6 +121,12 @@
       "title": "Messaging",
       "file": "ambivo-messaging.openapi.yaml",
       "operations": 97
+    },
+    {
+      "id": "instagram",
+      "title": "Instagram & Google Reviews",
+      "file": "ambivo-instagram.openapi.yaml",
+      "operations": 15
     }
   ]
 }
