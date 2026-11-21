@@ -54,6 +54,10 @@ const MB = (n) => `${Math.round(n / (1 << 20))} MB`;
 export const NOT_ANGULAR = 'This zip has no Angular app in it. Dev Studio builds and runs Angular apps only. ' +
   'Import a zip from Download in Dev Studio, or a GitHub zip of an Ambivo dev kit app.';
 
+/** The refusal for a zip with a brief and no app, when no brief file in it can be read. */
+export const NO_BRIEF = 'This zip has no app, and its brief folder has no file Dev Studio can read. ' +
+  'Import a zip with an app, or start a new app with the brief.';
+
 export class ImportError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
 }
@@ -266,8 +270,9 @@ export async function planImport(input, limits = IMPORT_LIMITS) {
   // Dev Studio builds and runs Angular only (Preview is ng serve, Share is ng build). Anything else is refused
   // here, before a project is made, instead of failing later at Preview. A Download zip of a project that has a
   // brief and no app yet is kept: it imports as a project with no app, like the one it came from.
-  const hasApp = out.some((e) => e.path.startsWith('app/'));
-  const briefOnly = !hasApp && out.some((e) => e.path.startsWith('brief/'));
+  // Only the brief and notes beside it: a Python or Vue project with a brief/ folder is still refused.
+  const briefOrNote = (p) => p.startsWith('brief/') || /^[^/]+\.(md|txt)$/i.test(p);
+  const briefOnly = out.some((e) => e.path.startsWith('brief/')) && out.every((e) => briefOrNote(e.path));
   if (!briefOnly && !at('app/angular.json')) throw new ImportError(NOT_ANGULAR, 422);
   // An Ambivo app has its objects file (src/install/app-objects.json, in app/ or anywhere). Without it the
   // zip is still imported, as a plain project that Dev Studio cannot review or install.

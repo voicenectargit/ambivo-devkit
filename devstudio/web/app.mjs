@@ -17,7 +17,7 @@ import { openaiKeyProblem, codexArgv, codexContext, codexEvent, codexNewAppPromp
 import { createKeyStore } from './keystore.mjs';
 import { createLocalObjects } from './objects.mjs';
 import { checkBrief, docxText, BriefError, BRIEF_DIR, BRIEF_MAX } from './brief.mjs';
-import { planImport, importTar, unpackEntry, finalContent, nameFromFile, cleanFileName, ImportError, IMPORT_MAX, IMPORT_LIMITS, LINK_MAX, LINK_LIMITS } from './importzip.mjs';
+import { planImport, importTar, unpackEntry, finalContent, nameFromFile, cleanFileName, ImportError, NO_BRIEF, IMPORT_MAX, IMPORT_LIMITS, LINK_MAX, LINK_LIMITS } from './importzip.mjs';
 import { createImportLinks, fileReader, diskFree, LinkError, SWEEP_EVERY_MS } from './importlinks.mjs';
 
 /**
@@ -1655,6 +1655,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     try {
       await driver.create(newId, config.image, { name });
       await unpack(newId, src, plan, onFile);
+      // A brief-only zip whose brief files were all refused would make an empty project.
+      if (plan.briefOnly && !briefs.length) throw new ImportError(NO_BRIEF, 422);
     } catch (err) {
       await driver.remove(newId).catch((e) => log(`import ${newId}: removing the half-made project: ${e.message}`));
       if (err instanceof ImportError) throw err;
