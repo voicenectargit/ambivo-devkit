@@ -1,5 +1,20 @@
 // Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
 @use 'px' as *;
+
+// A block that may shrink, so the group can be a flex item itself: amFill or a
+// class goes on the group, with no wrapper to give it a width or let it narrow.
+// Its overflow bar measures the host, so shrinking folds buttons into the menu.
+:host {
+  display: block;
+  min-inline-size: 0;
+}
+
+// `fit`: the host takes its buttons' width (set inline) but never more than its
+// parent. No flex here: a flex item already defaults to `0 1 auto`, so it can
+// shrink and fold, and a page's own flex on the group (amFill, a class) wins.
+:host(.fit) {
+  max-inline-size: 100%;
+}
 .button-group-container {
   display: flex;
   align-items: center;
@@ -9,6 +24,37 @@
 
   &.align-right {
     justify-content: flex-end;
+  }
+
+  // Figma: Ambivo UI › Button toggle group, Size S. The track and its options;
+  // the selected option is the item set `filled`.
+  &.pill {
+    --mat-button-text-container-height: #{px(26)};
+    --mat-button-filled-container-height: #{px(26)};
+    --mat-button-text-horizontal-padding: #{px(12)};
+    --mat-button-filled-horizontal-padding: #{px(12)};
+    --mat-button-text-label-text-size: var(--mat-sys-label-medium-size);
+    --mat-button-filled-label-text-size: var(--mat-sys-label-medium-size);
+    --mat-button-text-label-text-color: var(--mat-sys-on-surface-variant);
+    --mat-button-text-touch-target-display: none;
+    --mat-button-filled-touch-target-display: none;
+    --mat-icon-button-state-layer-size: #{px(26)};
+    --mat-icon-button-touch-target-display: none;
+
+    // Centred: a `fit` group keeps the overflow check's few px of slack, split
+    // between the two ends of the track rather than left at one.
+    justify-content: center;
+    gap: 0;
+    padding: px(3);
+    border-radius: var(--am-radius-full);
+    background-color: var(--mat-sys-surface-container-high);
+
+    // The ••• button, as tall as the options.
+    .mat-mdc-icon-button {
+      --mat-icon-button-icon-size: #{px(18)};
+      inline-size: px(32);
+      padding: 0;
+    }
   }
 
   // Density variations

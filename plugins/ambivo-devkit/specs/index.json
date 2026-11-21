@@ -1,12 +1,12 @@
 {
-  "docs_commit": "1cebefa",
-  "built_at": "2026-10-25",
+  "docs_commit": "d0a1e27",
+  "built_at": "2026-11-21",
   "specs": [
     {
       "id": "esign",
       "title": "E-Sign & Contracts",
       "file": "ambivo-esign.openapi.yaml",
-      "operations": 47
+      "operations": 49
     },
     {
       "id": "procurement",
@@ -18,19 +18,19 @@
       "id": "inventory",
       "title": "Inventory",
       "file": "ambivo-inventory.openapi.yaml",
-      "operations": 71
+      "operations": 95
     },
     {
       "id": "books",
       "title": "Books & Accounting",
       "file": "ambivo-books.openapi.yaml",
-      "operations": 278
+      "operations": 287
     },
     {
       "id": "crm",
       "title": "CRM",
       "file": "ambivo-crm.openapi.yaml",
-      "operations": 298
+      "operations": 326
     },
     {
       "id": "unified-model",
@@ -42,7 +42,7 @@
       "id": "autonomous-agents",
       "title": "Autonomous Agents",
       "file": "ambivo-autonomous-agents.openapi.yaml",
-      "operations": 72
+      "operations": 76
     },
     {
       "id": "third-party-integrations",
@@ -120,13 +120,19 @@
       "id": "messaging",
       "title": "Messaging",
       "file": "ambivo-messaging.openapi.yaml",
-      "operations": 97
+      "operations": 140
     },
     {
       "id": "instagram",
       "title": "Instagram & Google Reviews",
       "file": "ambivo-instagram.openapi.yaml",
       "operations": 15
+    },
+    {
+      "id": "apps-platform",
+      "title": "Apps: Review, Certificates & Marketplace",
+      "file": "ambivo-apps-platform.openapi.yaml",
+      "operations": 75
     }
   ]
 }

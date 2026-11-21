@@ -16,6 +16,7 @@
     "module": "preserve",
     "baseUrl": ".",
     "paths": {
+      "@am/crm/core": ["src/ambivo/core/index.ts"],
       "@am/crm/ui/layout": ["src/ambivo/layout/index.ts"],
       "@am/shared/ui/common": ["src/ambivo/dialog/index.ts"],
       "@am/shared/ui/overflow-bar": ["src/ambivo/overflow-bar/index.ts"],

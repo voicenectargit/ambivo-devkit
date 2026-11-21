@@ -38,7 +38,7 @@
   <h1 id="title">Install an app in Ambivo</h1>
 
   <div class="card" id="loading"><p class="muted">Loading…</p></div>
-  <div class="card" id="gone" hidden><p class="error" id="goneText"></p><p><a href="/market">See all apps</a></p></div>
+  <div class="card" id="gone" hidden><p class="error" id="goneText"></p><p id="goneAsk" hidden></p><p><a href="/market">See all apps</a></p></div>
 
   <div class="card" id="about" hidden>
     <p id="intro"></p>
@@ -46,6 +46,10 @@
     <h2 id="listTitle"></h2>
     <ul class="objects" id="objects"></ul>
     <p class="muted">New custom objects start empty. The install changes nothing else in your company.</p>
+    <div id="quotaAbout" hidden>
+      <h2>Your custom object limit</h2>
+      <ul class="objects" id="quota"></ul>
+    </div>
     <div id="jobsAbout" hidden>
       <h2 id="jobsTitle"></h2>
       <ul class="objects" id="jobs"></ul>
@@ -89,6 +93,7 @@
     <p><a href="/market">See all apps</a></p>
   </div>
 </main>
+<!--market-footer-->
 <script>
   const listingId = location.pathname.split('/')[3] || '';
   const base = `/market/install/${listingId}`;
@@ -99,7 +104,11 @@
   async function call(path, body) {
     const r = await fetch(base + path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const out = await r.json().catch(() => ({}));
-    if (!r.ok) { const e = new Error(out.error || 'Something went wrong. Try again.'); e.restart = !!out.restart; e.status = r.status; throw e; }
+    if (!r.ok) {
+      const e = new Error(out.error || 'Something went wrong. Try again.');
+      e.restart = !!out.restart; e.status = r.status; e.locked = !!out.locked; e.contactEmail = out.contactEmail || '';
+      throw e;
+    }
     return out;
   }
 
@@ -117,6 +126,7 @@
       const sm = document.createElement('small'); sm.textContent = `(${o.id})`; li.append(sm);
       ul.append(li);
     }
+    quotaLines(info.quota);
     const jobs = info.jobs || [];
     $('#jobsAbout').hidden = !jobs.length;
     $('#jobsTitle').textContent = jobs.length === 1 ? 'It adds 1 scheduled job:' : `It adds ${jobs.length} scheduled jobs:`;
@@ -139,6 +149,33 @@
     }
   }
 
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  function size(bytes) {
+    if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+    if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+    if (bytes >= 1e3) return `${Math.round(bytes / 1e3)} KB`;
+    return `${bytes} bytes`;
+  }
+  // What the install does to the company's custom object limit (Core's install check). Storage is shown only.
+  function quotaLines(q) {
+    const ul = $('#quota'); ul.textContent = '';
+    $('#quotaAbout').hidden = !q;
+    if (!q) return;
+    const lines = [];
+    if (!q.newObjects) lines.push('Your company already has all of these objects. Nothing new is added.');
+    else lines.push(`This app adds ${plural(q.newObjects, 'new custom object', 'new custom objects')}.`);
+    if (q.newObjects && !q.countsTowardLimit) lines.push('They do not count toward your limit. This app is from a development partner.');
+    if (q.limit === -1) lines.push('Your plan has no limit on custom objects.');
+    else {
+      lines.push(`You use ${q.used} of ${q.limit}. You have ${q.left} left.`);
+      if (q.adds) lines.push(q.leftAfter < 0
+        ? `This app needs ${q.adds}. You need ${-q.leftAfter} more.`
+        : `After you install, you will have ${q.leftAfter} left.`);
+    }
+    lines.push(`Custom data in your company now: ${size(q.storageBytes)}. Storage is tracked. It does not stop the install.`);
+    for (const t of lines) { const li = document.createElement('li'); li.textContent = t; ul.append(li); }
+  }
+
   function ready(r) {
     info = r;
     about();
@@ -153,9 +190,23 @@
     show('about', 'ready');
   }
 
+  // A locked app installs only through its author: say so, with the email as a link.
+  function locked(err) {
+    $('#title').textContent = 'This app is locked';
+    $('#goneText').textContent = 'This app is locked. Its author deploys it to your company.';
+    const p = $('#goneAsk'); p.textContent = '';
+    if (err.contactEmail) {
+      const a = document.createElement('a'); a.textContent = err.contactEmail;
+      a.href = `mailto:${encodeURIComponent(err.contactEmail).replace(/%40/g, '@')}`;
+      p.append('Ask ', a, ' to deploy it to your company.');
+    } else p.textContent = 'Ask the app\'s maker to deploy it to your company.';
+    p.hidden = false;
+    show('gone');
+  }
+
   async function start() {
     let r;
-    try { r = await call('/info'); } catch (err) { $('#goneText').textContent = err.message; show('gone'); return; }
+    try { r = await call('/info'); } catch (err) { if (err.locked) { locked(err); return; } $('#goneText').textContent = err.message; show('gone'); return; }
     if (r.signedIn) ready(r.signedIn); else show('signIn');
   }
 
@@ -169,7 +220,7 @@
         $('#codeHint').textContent = r.destination ? `We sent a code to ${r.destination}.` : 'We sent a code to your email.';
         $('#codeErr').textContent = ''; show('code'); $('#code').code.focus();
       } else ready(r);
-    } catch (err) { $('#signInErr').textContent = err.message; }
+    } catch (err) { if (err.locked) locked(err); else $('#signInErr').textContent = err.message; }
     finally { $('#signInBtn').disabled = false; }
   };
 
@@ -178,7 +229,8 @@
     const f = e.target; $('#codeErr').textContent = ''; $('#codeBtn').disabled = true;
     try { ready(await call('/verify', { code: f.code.value })); f.code.value = ''; }
     catch (err) {
-      if (err.restart) { $('#signInErr').textContent = err.message; show('signIn'); }
+      if (err.locked) locked(err);
+      else if (err.restart) { $('#signInErr').textContent = err.message; show('signIn'); }
       else $('#codeErr').textContent = err.message;
     }
     finally { $('#codeBtn').disabled = false; }
@@ -201,7 +253,8 @@
       $('#doneWarn').textContent = r.warning || ''; $('#doneWarn').hidden = !r.warning;
       show('about', 'done');
     } catch (err) {
-      if (err.restart) { $('#signInErr').textContent = err.message; show('signIn'); }
+      if (err.locked) locked(err);
+      else if (err.restart) { $('#signInErr').textContent = err.message; show('signIn'); }
       else $('#installErr').textContent = err.message;
     } finally {
       $('#installBtn').disabled = false; $('#cancelBtn').disabled = false; $('#installBtn').textContent = label;

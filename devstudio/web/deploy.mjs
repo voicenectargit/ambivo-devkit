@@ -122,7 +122,7 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     const now = Date.now();
     const rec = {
       projectId: id, ownerId: String(user.id), ownerLogin: user.login || '', appName: project.name,
-      appVersion: frozen.appVersion, objects: frozen.objects, codeSha256: cert.codeSha256, created: now, exp: now + DEPLOY_LINK_MS, status: 'open',
+      appVersion: frozen.appVersion, objects: frozen.objects, codeSha256: cert.codeSha256, certificate: cert.certificate, created: now, exp: now + DEPLOY_LINK_MS, status: 'open',
       ...(frozenJobsParsed ? { appKey: frozenJobsParsed.appKey, jobs: frozenJobsParsed.jobs, secrets: frozenJobsParsed.secrets } : {}),
     };
     await putJson(linkKey(hash), rec, { ifNoneMatch: '*' });
@@ -325,7 +325,9 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     let r;
     try {
       await app.prepare(id);
-      const env = { AMBIVO_TOKEN: s.token, ...(s.apiUrl && s.apiUrl !== config.ambivoApi ? { AMBIVO_API_URL: s.apiUrl } : {}) };
+      // Always the API the admin signed in to. install.mjs falls back to Ambivo's own address when this is
+      // unset, which on a partner cluster sent the admin's token to Ambivo instead of the cluster's Core.
+      const env = { AMBIVO_TOKEN: s.token, AMBIVO_API_URL: s.apiUrl || config.ambivoApi };
       // The secrets first, so the jobs the install step adds can run at once. A refusal stops the install.
       let refused = null;
       for (const sec of needed) {
@@ -336,7 +338,8 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
       r = refused ? { code: 1, out: '', err: refused }
         : !l.rec.codeSha256
           ? { code: 1, out: '', err: 'Error: This link was made before installs ran from the reviewed copy. Ask the partner for a new link.' }
-          : await app.runReviewed(l.rec.codeSha256, l.hash.slice(0, 16), ['node', '/work/app/src/install/install.mjs', '--tenant', String(s.tenantId || '')], env);
+          : await app.runReviewed(l.rec.codeSha256, l.hash.slice(0, 16), ['node', '/work/app/src/install/install.mjs', '--tenant', String(s.tenantId || '')], env,
+            { certificate: l.rec.certificate });
     } finally {
       app.setBusy(id, false);
       await forgetSession(l.hash);
@@ -361,5 +364,15 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     return [200, { installed: true, company: entry.company, appVersion: entry.appVersion, output: String(r.out || '').slice(-4000) }];
   }
 
-  return { mint, revoke, status, info, signIn, verify, install, cancel };
+  /** The app is being deleted: its deploy links stop working and their records are deleted. */
+  async function forgetApp(project) {
+    let removed = 0;
+    for (const l of project.deployLinks ?? []) {
+      try { await stateObjects.delete(linkKey(l.hash)); removed += 1; } catch (err) { log(`project ${project.id}: deleting deploy link ${l.short}: ${err.message}`); }
+      await forgetSession(l.hash).catch(() => {});
+    }
+    return removed;
+  }
+
+  return { mint, revoke, status, info, signIn, verify, install, cancel, forgetApp };
 }

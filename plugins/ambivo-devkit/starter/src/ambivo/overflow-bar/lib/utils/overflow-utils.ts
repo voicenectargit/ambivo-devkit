@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
 // Buffer to account for gaps, padding, and prevent partial visibility
-const LAYOUT_BUFFER = 10;
+/** Slack kept beside the items before they count as fitting; see `computeHiddenIds`. */
+export const LAYOUT_BUFFER = 10;
 
 export interface BaseOverflowItem {
   id: string;

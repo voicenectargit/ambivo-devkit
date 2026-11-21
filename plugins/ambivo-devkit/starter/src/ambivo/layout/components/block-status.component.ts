@@ -76,6 +76,10 @@ export type BlockStatusSize = 'l' | 'm';
     :host([data-size='m']) {
       padding: var(--am-space-md);
     }
+    // Figma Block status Size=M: the action at the same space/2xs as the rows above it.
+    :host([data-size='m']) .actions {
+      margin-block-start: 0;
+    }
     :host([data-size='m']) .icon {
       font-size: 32px;
       inline-size: 32px;

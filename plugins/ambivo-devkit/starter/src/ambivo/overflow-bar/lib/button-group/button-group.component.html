@@ -7,6 +7,7 @@
   [class.density-comfortable]="density() === 'comfortable'"
   [class.align-right]="align() === 'right'"
   [class.icon-only]="iconOnly()"
+  [class.pill]="appearance() === 'pill'"
 >
   <!-- Visible buttons -->
   @for (item of visibleItems(); track trackByItemId($index, item)) {
@@ -30,7 +31,7 @@
     } @else {
       <button
         type="button"
-        [matButton]="item.appearance || appearance()"
+        [matButton]="matAppearance(item)"
         [class.icon-button]="iconOnly()"
         [disabled]="item.disabled"
         [disabledInteractive]="item.disabled"
