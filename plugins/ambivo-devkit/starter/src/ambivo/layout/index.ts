@@ -43,12 +43,12 @@ export {
   type ScrollAxis,
   type ScrollGutter,
 } from './directives/scroll.directive';
+export { InsetDirective, type AxisInset, type InsetSide } from './directives/inset.directive';
 export {
-  InsetDirective,
-  type AxisInset,
-  type InsetSide,
-} from './directives/inset.directive';
-export { ContainerDirective, type ContainerSize } from './directives/container.directive';
+  CONTAINER_WIDTH,
+  ContainerDirective,
+  type ContainerSize,
+} from './directives/container.directive';
 export { MeasureDirective, type MeasureToken } from './directives/measure.directive';
 export { StackDirective, type StackAlign } from './directives/stack.directive';
 export {

@@ -3,7 +3,7 @@
 import { computed, linkedSignal, Signal, signal } from '@angular/core';
 import { map, Observable, of, startWith } from 'rxjs';
 import { toObservable, toSignal } from '@angular/core/rxjs-interop';
-import { catchError, switchMap } from 'rxjs/operators';
+import { catchError, switchMap, tap } from 'rxjs/operators';
 import { deepEqual } from 'fast-equals';
 import { indicate } from '@am/shared/utils/rxjs';
 import { PaginatedRequest, PaginatedResponse } from '@am/shared/utils/types';
@@ -62,21 +62,42 @@ export class PaginatedResource<
   );
 
   /**
+   * Why the last read failed, or `undefined` — as `rxResource`'s `error()`: an
+   * `Error`, with anything else wrapped in one; cleared when the
+   * params change, kept through a `reload()` until it settles.
+   *
+   * ⚠ UNLIKE `rxResource`, THE PAGE STILL READS AS EMPTY (`data` is `[]`, `isEmpty`
+   * is true) instead of `value()` throwing. Most consumers never read `error()`,
+   * and they keep their empty state. A list that reads it can say "could not load".
+   */
+  readonly error = signal<Error | undefined>(undefined);
+
+  /** Bumped by `reload()`: the same payload, read again. */
+  private reloads = signal(0);
+  private load = computed(() => ({ params: this.payload(), reload: this.reloads() }));
+  /** The payload of the last read, to tell a new request from a reload. */
+  private lastParams: unknown;
+
+  /**
    * TODO: Remove missing "count" patch after API improved
    */
   response: Signal<PaginatedResponse<ExtractResponseType<ReturnType<TLoader>>> | undefined> =
     toSignal(
-      toObservable(this.payload).pipe(
-        switchMap((params) =>
-          this.loader(params).pipe(
+      toObservable(this.load).pipe(
+        switchMap(({ params }) => {
+          if (params !== this.lastParams) this.error.set(undefined);
+          this.lastParams = params;
+          return this.loader(params).pipe(
             indicate(this.isLoading),
             map((res) => ({ ...res, count: params.pageIndex ? this.totalCount() : res.count })),
-            catchError(() =>
-              of({ count: 0, data: [] as ExtractResponseType<ReturnType<TLoader>>[] }),
-            ),
+            tap(() => this.error.set(undefined)),
+            catchError((error: unknown) => {
+              this.error.set(error instanceof Error ? error : new Error(String(error)));
+              return of({ count: 0, data: [] as ExtractResponseType<ReturnType<TLoader>>[] });
+            }),
             params.pageIndex === 0 ? startWith(undefined) : map((v) => v),
-          ),
-        ),
+          );
+        }),
       ),
     );
 
@@ -89,6 +110,8 @@ export class PaginatedResource<
   totalPages = computed(() => Math.ceil(this.totalCount() / this.pageSize()));
   hasNextPage = computed(() => this.pageIndex() < this.totalPages() - 1);
   hasPrevPage = computed(() => this.pageIndex() > 0);
+  // Still true when the read failed: a consumer that does not read `error()` keeps
+  // its empty state. Records-list checks `error()` first.
   isEmpty = computed(() => !this.isLoading() && this.data()?.length === 0);
 
   constructor(config: PaginatedResourceConfig<TLoader, TOutput>) {
@@ -96,6 +119,16 @@ export class PaginatedResource<
     this.loader = config.stream;
     this.map = config.map ?? ((value) => value as unknown as TOutput);
     if (config.params) this.request = config.params;
+  }
+
+  /**
+   * Read the same page again — as `rxResource.reload()`: `false`, and nothing
+   * happens, while a read is in flight.
+   */
+  reload(): boolean {
+    if (this.isLoading()) return false;
+    this.reloads.update((n) => n + 1);
+    return true;
   }
 
   nextPage(): void {

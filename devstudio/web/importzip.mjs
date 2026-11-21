@@ -50,6 +50,10 @@ export const MAX_RATIO = 100;                  // unpacked / packed, for files o
 const RATIO_FROM = 1 << 20;
 const MB = (n) => `${Math.round(n / (1 << 20))} MB`;
 
+/** The refusal for a zip with no Angular app (no app/angular.json once the app is placed) and no brief-only project. */
+export const NOT_ANGULAR = 'This zip has no Angular app in it. Dev Studio builds and runs Angular apps only. ' +
+  'Import a zip from Download in Dev Studio, or a GitHub zip of an Ambivo dev kit app.';
+
 export class ImportError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
 }
@@ -174,7 +178,7 @@ const isEmptyCertificate = (buf) => { try { return JSON.parse(buf.toString('utf8
 
 /**
  * Check the zip and choose its files, without unpacking anything.
- * Returns { entries, leftOut, leftOutKinds, top, ambivoApp }: entries are { path, method, crc, csize, size, start, exec }
+ * Returns { entries, leftOut, leftOutKinds, top, ambivoApp, briefOnly }: entries are { path, method, crc, csize, size, start, exec }
  * in zip order, with paths inside the project; top is the one folder the zip was in, or null.
  */
 export async function planImport(input, limits = IMPORT_LIMITS) {
@@ -221,14 +225,14 @@ export async function planImport(input, limits = IMPORT_LIMITS) {
 
   // macOS adds __MACOSX/ (resource forks) to a zip made in Finder: left out before the folder check.
   let kept = files;
-  // One folder around everything ("stock-room/app/..."): read inside it. Dev Studio's app/ folder stays,
+  // One folder around everything ("stock-room/app/...", or "stock-room/brief/..." with no app yet): read inside it. Dev Studio's app/ folder stays,
   // and so does a folder that is itself left out (.git/...): nothing in it is imported.
   let top = null;
   const firsts = new Set(kept.filter((f) => !f.path.startsWith('__MACOSX/')).map((f) => f.path.split('/')[0]));
   if (firsts.size === 1 && kept.every((f) => f.path.includes('/'))) {
     const t = [...firsts][0];
     const has = (rel) => kept.some((f) => f.path === `${t}/${rel}`);
-    if (!leftOutKind(t) && (has('app/package.json') || (t !== 'app' && (has('package.json') || kept.some((f) => f.path.startsWith(`${t}/app/`)))))) {
+    if (!leftOutKind(t) && (has('app/package.json') || (t !== 'app' && (has('package.json') || kept.some((f) => f.path.startsWith(`${t}/app/`) || f.path.startsWith(`${t}/brief/`)))))) {
       top = t;
       kept = kept.filter((f) => f.path.startsWith(`${t}/`)).map((f) => ({ ...f, path: f.path.slice(t.length + 1) }));
     }
@@ -247,17 +251,28 @@ export async function planImport(input, limits = IMPORT_LIMITS) {
 
   let leftOut = files.length - kept.length;
   const leftOutKinds = new Set(leftOut ? ['editor files'] : []);
-  const out = [];
+  let out = [];
   for (const f of kept) {
     const kind = leftOutKind(f.path);
     if (kind) { leftOut++; leftOutKinds.add(kind); continue; }
     out.push(f);
   }
   if (!out.length) throw new ImportError('This zip has no project files in it. Choose the zip you downloaded from Dev Studio.');
+  // Where the app is. Dev Studio's Download zips /work, so its app is in app/. Push to GitHub sends /work/app's
+  // files, so a GitHub "Download ZIP" (and a dev kit app made on a computer) has the app at the top: it goes into
+  // app/, where Preview, Share and the review look. A zip with both keeps the layout it has.
+  const at = (p) => out.some((e) => e.path === p);
+  if (!at('app/package.json') && (at('package.json') || at('angular.json'))) out = out.map((e) => ({ ...e, path: `app/${e.path}` }));
+  // Dev Studio builds and runs Angular only (Preview is ng serve, Share is ng build). Anything else is refused
+  // here, before a project is made, instead of failing later at Preview. A Download zip of a project that has a
+  // brief and no app yet is kept: it imports as a project with no app, like the one it came from.
+  const hasApp = out.some((e) => e.path.startsWith('app/'));
+  const briefOnly = !hasApp && out.some((e) => e.path.startsWith('brief/'));
+  if (!briefOnly && !at('app/angular.json')) throw new ImportError(NOT_ANGULAR, 422);
   // An Ambivo app has its objects file (src/install/app-objects.json, in app/ or anywhere). Without it the
   // zip is still imported, as a plain project that Dev Studio cannot review or install.
   const ambivoApp = out.some((e) => e.path === 'src/install/app-objects.json' || e.path.endsWith('/src/install/app-objects.json'));
-  return { entries: out, leftOut, leftOutKinds: [...leftOutKinds], top, ambivoApp };
+  return { entries: out, leftOut, leftOutKinds: [...leftOutKinds], top, ambivoApp, briefOnly };
 }
 
 /** One file's bytes, unpacked off the event loop, size and CRC-32 checked. */

@@ -454,7 +454,16 @@ export function createReviews({ config, driver, stateObjects, fetchImpl = fetch,
     } catch (err) { return [err.status, { error: err.message }]; }
   }
 
-  /** The partner's reviews of this project, with reports. Only reviews this project submitted. */
+  /**
+   * The partner's reviews of this project, with reports: the ones its own Submit recorded.
+   *
+   * ⚠⚠ A REVIEW MAY CARRY ANOTHER PROJECT'S ID. Core keeps one review per company, app version and code, so
+   * the same app moved to a new project (imported, or sent up from a dev kit) gets the review the first
+   * project made, already approved. Skipping it as "another project's" hid the approval and never wrote the
+   * certificate, so every Deploy link said the app had none (docflow 1.6.1, 2026-11-06). A review counts when
+   * this project made it, or when this project's Submit recorded it with the same code. The certificate is
+   * still written only while the project's code is exactly what was reviewed.
+   */
   async function forProject(project) {
     if (!enabled) return [200, { reviews: [] }];
     const out = [];
@@ -462,7 +471,9 @@ export function createReviews({ config, driver, stateObjects, fetchImpl = fetch,
     for (const r of [...(project.reviews ?? [])].reverse().slice(0, 10)) {
       try {
         const got = await core('GET', `app_review/runner/${r.review_id}`);
-        if (got.review.project_id !== project.id) continue;
+        const ours = got.review.project_id === project.id
+          || (!!r.code_sha256 && r.code_sha256 === got.review.code_sha256);
+        if (!ours) continue;
         out.push(partnerView(got.review));
         // Staff decide in the Partner Program app, so an approved version's certificate goes into the app here:
         // once per call, and only if the code is still what was reviewed.

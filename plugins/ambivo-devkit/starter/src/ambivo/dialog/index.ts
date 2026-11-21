@@ -2,3 +2,4 @@
 // Written by tools/sync_from_nx.py: only what the starter copies from this nx library.
 export * from './dialog';
 export * from './dialog.module';
+export * from './from-resize-observer';

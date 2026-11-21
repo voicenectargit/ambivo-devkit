@@ -41,6 +41,21 @@
   a.button { display: inline-block; text-decoration: none; font-weight: 500; border-radius: 20px; padding: 10px 18px; background: var(--primary); color: var(--on-primary); }
   .tag { display: inline-block; font-weight: 500; color: var(--ok); background: var(--ok-bg); border-radius: 12px; padding: 6px 12px; }
   .row a.text { color: var(--primary); padding: 10px 4px; font-weight: 500; text-decoration: none; }
+  .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+  .filters .search { grid-column: 1 / -1; display: flex; gap: 8px; align-items: flex-end; }
+  .filters .search label { flex: 1; }
+  .filters label { margin-top: 0; font-size: 13px; }
+  select { font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; width: 100%; background: #fff; color: var(--text); }
+  .app .meta { color: var(--muted); font-size: 13px; margin: 2px 0 0; }
+  .lock { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: var(--muted); background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 6px 12px; }
+  .lock svg { width: 16px; height: 16px; }
+  .ask a { color: var(--primary); }
+  .pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+  .pager span { color: var(--muted); font-size: 13px; }
+  .count { color: var(--muted); font-size: 13px; margin: 16px 4px 0; }
+  details.guide summary { cursor: pointer; font-weight: 500; color: var(--primary); }
+  details.guide ul { margin: 8px 0 0; padding-left: 20px; }
+  details.guide li { margin: 6px 0; }
 </style>
 </head>
 <body>
@@ -74,16 +89,56 @@
     <div class="row"><button id="codeBtn">Continue</button><button type="button" class="text" id="codeBack">Sign in again</button></div>
   </form>
 
-  <div id="list" hidden></div>
+  <div id="list" hidden>
+    <details class="card guide" id="guide">
+      <summary>How the marketplace works</summary>
+      <ul>
+        <li><strong>Open apps.</strong> Any company admin can install them for free. Press Install and sign in with your company account.</li>
+        <li><strong>Locked apps</strong> have a lock icon. Their author deploys them to your company. Email the author at the address on the app to ask.</li>
+        <li><strong>How an app gets here.</strong> Every app passes an automatic review. Then it is approved before it is listed.</li>
+        <li><strong>Questions about an app?</strong> Email the address shown on that app. Ask your Ambivo support team about the marketplace itself.</li>
+      </ul>
+    </details>
+    <form class="card filters" id="filters" role="search">
+      <div class="search">
+        <label>Search apps <input name="q" type="search" maxlength="100" placeholder="Name, maker or words in the summary" /></label>
+        <button id="searchBtn">Search</button>
+      </div>
+      <label>Category <select name="category"><option value="">All categories</option></select></label>
+      <label>Who can install <select name="access"><option value="">All apps</option><option value="open">Open: install it yourself</option><option value="locked">Locked: ask the maker</option></select></label>
+      <label>Sort by <select name="sort"><option value="name">Name</option><option value="new">Newest</option></select></label>
+    </form>
+    <p class="count" id="count" hidden></p>
+    <div id="rows"></div>
+    <div class="pager" id="pager" hidden>
+      <button type="button" class="text" id="prev">Previous</button>
+      <span id="pageOf"></span>
+      <button type="button" class="text" id="next">Next</button>
+    </div>
+  </div>
 </main>
+<!--market-footer-->
 <script>
   const view = location.pathname.startsWith('/market/installed') ? 'installed' : 'apps';
   const then = new URLSearchParams(location.search).get('then') === 'installed' ? '/market/installed' : null;
   const $ = (s) => document.querySelector(s);
   const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
   const day = (t) => (t ? new Date(t > 1e12 ? t : t * 1000).toLocaleDateString() : '');
+  // The catalogue's query lives in the address, so a reload or the Back button keeps it. Core pages it.
+  const query = () => {
+    const u = new URLSearchParams(location.search);
+    const page = Math.max(1, parseInt(u.get('page') || '1', 10) || 1);
+    return { q: u.get('q') || '', category: u.get('category') || '', access: u.get('access') || '', sort: u.get('sort') === 'new' ? 'new' : 'name', page };
+  };
+  function setQuery(next) {
+    const u = new URLSearchParams();
+    for (const [k, v] of Object.entries(next)) if (v && !(k === 'sort' && v === 'name') && !(k === 'page' && v === 1)) u.set(k, String(v));
+    history.pushState(null, '', `${location.pathname}${u.toString() ? `?${u}` : ''}`);
+    load();
+  }
+  const LOCK = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm-3 8V7a3 3 0 0 1 6 0v3H9Z"/></svg>';
   function show(...ids) {
-    for (const c of document.querySelectorAll('main > .card, #list')) c.hidden = !ids.includes(c.id);
+    for (const c of document.querySelectorAll('main > .card, main > #list')) c.hidden = !ids.includes(c.id);
     $('#nav').hidden = !ids.includes('list');
   }
 
@@ -102,8 +157,11 @@
   function appCard(a) {
     const box = el('div', undefined, 'card app');
     box.append(el('h2', a.name));
-    box.append(el('p', `${a.publisher ? `From ${a.publisher}. ` : ''}Version ${a.version}.`, 'by'));
+    const when = day(a.publishedTs);
+    box.append(el('p', [a.categoryLabel, `Version ${a.version}`, when ? `Published ${when}` : ''].filter(Boolean).join(' · '), 'meta'));
     if (a.summary) box.append(el('p', a.summary));
+    if (a.publisher) box.append(el('p', `From ${a.publisher}.`, 'by'));
+    if (Number.isInteger(a.objectCount)) box.append(el('p', a.objectCount === 1 ? 'Adds 1 custom object.' : `Adds ${a.objectCount} custom objects.`, 'muted'));
     if (a.description && a.description !== a.summary) box.append(el('p', a.description, 'muted'));
     if (a.screenshots.length) {
       const shots = el('div', undefined, 'shots');
@@ -114,6 +172,14 @@
       box.append(shots);
     }
     const row = el('div', undefined, 'row');
+    if (a.locked) {
+      const tag = el('span', undefined, 'lock'); tag.innerHTML = LOCK; tag.append(document.createTextNode('Locked'));
+      row.append(tag);
+      box.append(row);
+      box.append(askLine(a.contactEmail));
+      return box;
+    }
+    if (a.contactEmail) box.append(questionsLine(a.contactEmail));
     if (a.updateAvailable) {
       const go = el('a', `Update to ${a.version}`, 'button'); go.href = a.installUrl; row.append(go);
       row.append(el('span', `You have version ${a.installedVersion}.`, 'muted'));
@@ -124,6 +190,31 @@
     }
     box.append(row);
     return box;
+  }
+
+  const mailto = (email) => { const a = el('a', email); a.href = `mailto:${encodeURIComponent(email).replace(/%40/g, '@')}`; return a; };
+  /** "Ask <email> to deploy it to your company.", the email as a mailto link. */
+  function askLine(email) {
+    const p = el('p', undefined, 'ask');
+    if (!email) { p.textContent = 'Ask the app\'s maker to deploy it to your company.'; return p; }
+    p.append('Ask ', mailto(email), ' to deploy it to your company.');
+    return p;
+  }
+  /** An open app's contact, when its author gave one. */
+  function questionsLine(email) {
+    const p = el('p', undefined, 'ask by');
+    p.append('Questions? Email ', mailto(email), '.');
+    return p;
+  }
+
+  let categoriesShown = false;
+  function filtersFrom(r, q) {
+    const f = $('#filters');
+    if (!categoriesShown && Array.isArray(r.categories)) {
+      for (const c of r.categories) { const o = el('option', c.label); o.value = c.key; f.category.append(o); }
+      categoriesShown = true;
+    }
+    f.q.value = q.q; f.category.value = q.category; f.access.value = q.access; f.sort.value = q.sort;
   }
 
   function installedCard(x) {
@@ -143,9 +234,18 @@
 
   async function load() {
     show('loading');
+    const q = query();
     let r;
-    try { r = await call(view === 'installed' ? '/installed' : '/apps'); }
-    catch (err) {
+    try {
+      if (view === 'installed') r = await call('/installed');
+      else {
+        const u = new URLSearchParams({ sort: q.sort, page: String(q.page) });
+        if (q.q) u.set('q', q.q);
+        if (q.category) u.set('category', q.category);
+        if (q.access) u.set('access', q.access);
+        r = await call(`/apps?${u}`);
+      }
+    } catch (err) {
       if (err.restart) { signedOut(err.message); return; }
       $('#failedText').textContent = err.message; show('failed'); return;
     }
@@ -153,16 +253,41 @@
     $('#navApps').className = view === 'apps' ? 'on' : '';
     $('#navInstalled').className = view === 'installed' ? 'on' : '';
     $('#title').textContent = view === 'installed' ? `Apps in ${r.company}` : 'Apps for your company';
-    const list = $('#list'); list.textContent = '';
+    $('#filters').hidden = view === 'installed';
+    $('#guide').hidden = view === 'installed';
+    const list = $('#rows'); list.textContent = '';
     const rows = view === 'installed' ? r.installs : r.apps;
+    const filtered = !!(q.q || q.category || q.access);
+    if (view === 'apps') {
+      filtersFrom(r, q);
+      $('#count').hidden = !r.total;
+      $('#count').textContent = r.total === 1 ? '1 app' : `${r.total} apps`;
+      $('#pager').hidden = !(r.pages > 1);
+      $('#pageOf').textContent = `Page ${r.page} of ${r.pages}`;
+      $('#prev').disabled = r.page <= 1;
+      $('#next').disabled = r.page >= r.pages;
+    } else { $('#count').hidden = true; $('#pager').hidden = true; }
     if (!rows.length) {
       const empty = el('div', undefined, 'card');
-      empty.append(el('p', view === 'installed' ? 'Your company has no apps from this list yet.' : 'No apps are ready to install yet. Check again later.', 'muted'));
+      const words = view === 'installed' ? 'Your company has no apps from this list yet.'
+        : filtered ? 'No apps match. Try other words or clear the filters.'
+          : r.page > 1 ? 'There are no more apps.' : 'No apps are ready to install yet. Check again later.';
+      empty.append(el('p', words, 'muted'));
       list.append(empty);
     }
     for (const x of rows) list.append(view === 'installed' ? installedCard(x) : appCard(x));
     show('list');
   }
+
+  $('#filters').onsubmit = (e) => {
+    e.preventDefault();
+    const f = e.target;
+    setQuery({ q: f.q.value.trim(), category: f.category.value, access: f.access.value, sort: f.sort.value, page: 1 });
+  };
+  for (const name of ['category', 'access', 'sort']) $('#filters')[name].onchange = () => $('#filters').requestSubmit();
+  $('#prev').onclick = () => { const q = query(); setQuery({ ...q, page: Math.max(1, q.page - 1) }); };
+  $('#next').onclick = () => { const q = query(); setQuery({ ...q, page: q.page + 1 }); };
+  window.addEventListener('popstate', () => load());
 
   async function signedIn() {
     if (then) { location.replace(then); return; }

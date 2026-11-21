@@ -136,6 +136,7 @@ $am-atom-vars: gap, align, justify, wrap, pad-bs, pad-be, pad-is, pad-ie, grid-m
       --am-tone-error-border: var(--mat-sys-error);
 
       // tile (smallest amGrid tile width)
+      --am-tile-xs: #{px(160)};
       --am-tile-sm: #{px(200)};
       --am-tile-md: #{px(280)};
       --am-tile-lg: #{px(360)};
@@ -175,8 +176,10 @@ $am-atom-vars: gap, align, justify, wrap, pad-bs, pad-be, pad-is, pad-ie, grid-m
       // icon axis: x = 30 at default spacing.
       --am-chrome-nav-width-mini: calc(2 * (var(--am-space-2xs) + var(--am-space-xs)) + #{px(20)});
       --am-chrome-nav-item-height: #{px(40)};
-      --am-chrome-rail-width: #{px(48)};
-      --am-chrome-rail-item-size: #{px(32)};
+      // Figma shell.rail: 40px items, 12px either side (the 8px gap to the page
+      // plus the rail's own 4px).
+      --am-chrome-rail-width: #{px(60)};
+      --am-chrome-rail-item-size: #{px(40)};
       --am-chrome-search-width: #{px(460)};
       --am-chrome-drawer-width: #{px(400)};
     }
@@ -239,6 +242,10 @@ $am-atom-vars: gap, align, justify, wrap, pad-bs, pad-be, pad-is, pad-ie, grid-m
     }
     [data-am-surface='container-highest'] {
       --am-surface-bg: var(--mat-sys-surface-container-highest);
+    }
+    // amSurfaceOutline — an outlined card (M3 outlined: outline-variant hairline).
+    [data-am-surface-outline] {
+      border: 1px solid var(--mat-sys-outline-variant);
     }
     // --------------------------------------------------------------------------
     // amScroll — one scroll viewport. Fills its parent so there is a bounded box.
@@ -423,6 +430,11 @@ $am-atom-vars: gap, align, justify, wrap, pad-bs, pad-be, pad-is, pad-ie, grid-m
       flex: 999 1 0;
       min-inline-size: min(var(--am-tile-sm), 100%);
     }
+    // A row that never wraps has nowhere to send the rest: the floor would only
+    // overflow it or squeeze the fill's neighbours, so the fill truncates first.
+    [data-am-cluster][data-am-wrap='nowrap'] > [data-am-fill] {
+      min-inline-size: 0;
+    }
     [data-am-stack] > [data-am-fill] {
       flex: 1 1 0;
       min-block-size: 0;
@@ -435,7 +447,7 @@ $am-atom-vars: gap, align, justify, wrap, pad-bs, pad-be, pad-is, pad-ie, grid-m
     [data-am-grid] {
       display: grid;
     }
-    @each $t in sm, md, lg {
+    @each $t in xs, sm, md, lg {
       [data-am-tile='#{$t}'] {
         --am-grid-min: var(--am-tile-#{$t});
       }

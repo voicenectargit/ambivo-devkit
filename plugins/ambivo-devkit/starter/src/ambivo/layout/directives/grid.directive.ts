@@ -3,8 +3,8 @@ import { Directive, computed, input } from '@angular/core';
 import { atomValue, mergeVars, type Responsive } from '../types/responsive';
 import { spaceCss, type SpaceOrNone } from '../types/space';
 
-/** Smallest tile width: `--am-tile-sm|md|lg` (200 / 280 / 360px). */
-export type TileToken = 'sm' | 'md' | 'lg';
+/** Smallest tile width: `--am-tile-xs|sm|md|lg` (160 / 200 / 280 / 360px). */
+export type TileToken = 'xs' | 'sm' | 'md' | 'lg';
 
 /** Named page splits. */
 export type GridPreset = 'config-preview' | 'rail-canvas-rail';

@@ -53,7 +53,8 @@ const deployPending = config.serverMode ? createKeyStore({ dataDir: config.data,
 const github = config.serverMode && config.github.on ? createGitHub(config.github) : null;
 if (config.private) {
   const off = config.privateForcedOff;
-  console.log(`private install: people sign in against ${config.ambivoApi} only; ${off.length ? `forced off: ${off.join(', ')}` : 'Partner Program, apply, access emails and app review are off'}`);
+  const review = config.reviewSecret ? 'app review on (this cluster reviews and certifies)' : 'app review off (set both review keys to turn it on)';
+  console.log(`private install: people sign in against ${config.ambivoApi} only; ${off.length ? `forced off: ${off.join(', ')}` : 'Partner Program, apply and access emails are off'}; ${review}`);
 }
 if (config.serverMode && keys.backend === 'local') console.log('WARNING: DEVSTUDIO_KMS_KEY_ID is empty; Claude keys use a local key file (development only).');
 

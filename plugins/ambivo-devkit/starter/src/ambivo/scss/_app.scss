@@ -31,11 +31,17 @@
 
   html,
   body {
-    // A literal: the root font size is what --am-px is measured against, so it
-    // cannot be defined in --am-px itself.
     font-size: 14px;
     height: 100%;
     margin: 0;
+  }
+
+  html {
+    // A literal: the root font size is what --am-px is measured against, so it
+    // cannot be defined in --am-px itself. 12px is Compact, the default density;
+    // provideSyncTheme sets 14px on the root for Comfortable. Starting at the
+    // default keeps the page from jumping in size once the theme loads.
+    font-size: 12px;
   }
 
   html {
@@ -516,5 +522,47 @@
       height: px(24);
       font-size: px(24);
     }
+
+    // Material's card spacing is hard-coded px, not tokens: the same numbers on
+    // px(). Under html, so each rule outranks Material's by one element and
+    // component overrides keep winning as before.
+    .mat-mdc-card-header {
+      padding: px(16 16 0);
+    }
+
+    .mat-mdc-card-content {
+      padding: px(0 16);
+
+      &:first-child {
+        padding-top: px(16);
+      }
+
+      &:last-child {
+        padding-bottom: px(16);
+      }
+    }
+
+    .mat-mdc-card-actions {
+      min-height: px(52);
+      padding: px(8);
+    }
+
+    .mat-mdc-card-avatar {
+      width: px(40);
+      height: px(40);
+      margin-bottom: px(16);
+    }
+
+    .mat-mdc-card-avatar ~ .mat-mdc-card-header-text .mat-mdc-card-title,
+    .mat-mdc-card-avatar ~ .mat-mdc-card-header-text .mat-mdc-card-subtitle {
+      padding: px(16 16 0);
+    }
+  }
+
+  // A short list (eight options or fewer) shows every option. Material's 275px
+  // cap fits five and a half, and a panel opens scrolled to the first selected
+  // one, so with Sun ticked in a week of days Mon sat above the fold.
+  .mat-mdc-select-panel:not(:has(> .mat-mdc-option:nth-child(9 of .mat-mdc-option))) {
+    max-height: min(px(420), 70vh);
   }
 }

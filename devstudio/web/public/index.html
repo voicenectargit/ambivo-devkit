@@ -17,14 +17,31 @@
   aside li { padding: 10px 12px; border-radius: 12px; cursor: pointer; }
   aside li.active, aside li:hover { background: var(--surface-2); }
   aside li small { display: block; color: var(--muted); }
-  main { flex: 1; display: flex; flex-direction: column; min-width: 0; height: 100vh; }
-  header { display: flex; align-items: center; gap: 8px; padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
-  header h2 { flex: 1; margin: 0; font-size: 16px; }
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; height: 100vh; container-type: inline-size; }
+  header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
+  header h2 { margin: 0; font-size: 16px; }
+  .ws-title { flex: 1; min-width: 180px; display: flex; flex-direction: column; }
+  .ws-title small { color: var(--muted); font-size: 12px; }
+  .ws-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+  .ws-actions > button, .ws-actions > a.text { padding: 8px 14px; }
+  .ws-actions > button.text, .ws-actions > a.text, .menu > button { border: 1px solid var(--line); background: #fff; color: var(--text); }
+  .menu { position: relative; }
+  .menu > button { padding: 8px 14px; }
+  .menu > button::after { content: ""; display: inline-block; margin-left: 8px; vertical-align: 2px; border: 4px solid transparent; border-top-color: currentColor; border-bottom: 0; }
+  .menu-list { position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; min-width: 200px; padding: 6px; display: flex; flex-direction: column;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 20px rgba(29,27,32,.14); }
+  .menu-list button { text-align: left; border-radius: 8px; padding: 8px 12px; color: var(--text); background: none; }
+  .menu-list button:hover, .menu-list button:focus-visible { background: var(--surface-2); }
+  .menu-list button.danger-text { color: var(--error); }
+  .menu-list hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 100%; }
+  /* The open app: the conversation, and the phase plan beside it on a wide screen. */
+  .ws-body { flex: 1; min-height: 0; display: flex; }
+  .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   /* min-height: 0 lets the conversation scroll inside the column; without it the reply box is pushed off screen. */
   #log { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
   .msg { max-width: 820px; padding: 10px 14px; border-radius: 14px; white-space: pre-wrap; word-break: break-word; }
-  .user { align-self: flex-end; background: var(--primary); color: var(--on-primary); }
-  .assistant { background: var(--surface); border: 1px solid var(--line); }
+  .user { align-self: flex-end; background: var(--primary); color: var(--on-primary); border-bottom-right-radius: 4px; }
+  .assistant { background: #fff; border: 1px solid var(--line); border-bottom-left-radius: 4px; box-shadow: 0 1px 2px rgba(29,27,32,.06); }
   .assistant code { font: 12px ui-monospace, monospace; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
   .assistant .rec { color: var(--primary); }
   .tip { color: var(--muted); font-size: 13px; line-height: 1.4; margin: 6px 0 0; }
@@ -38,17 +55,19 @@
   dialog.am label.choice small { display: block; font-weight: 400; color: var(--muted); }
   dialog.am pre { white-space: pre-wrap; max-height: 40vh; overflow: auto; font: 12px ui-monospace, monospace; background: var(--surface-2); padding: 8px; border-radius: 6px; }
   .error { color: var(--error); padding: 2px 14px; }
-  form.reply { flex-shrink: 0; display: flex; align-items: flex-end; gap: 8px; padding: 12px 16px; background: var(--surface); border-top: 1px solid var(--line); }
+  /* The reply box: one rounded box with Send inside it. */
+  form.reply { flex-shrink: 0; display: flex; align-items: flex-end; gap: 8px; margin: 0 16px 16px; padding: 6px 6px 6px 4px; background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 1px 3px rgba(29,27,32,.08); }
+  form.reply:focus-within { border-color: var(--primary); }
   textarea, input { font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; width: 100%; background: #fff; }
   textarea { resize: vertical; min-height: 44px; max-height: 30vh; }
+  form.reply textarea { border: 0; outline: none; resize: none; }
   form.reply button { flex-shrink: 0; }
-  .chips { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 16px 0; background: var(--surface); border-top: 1px solid var(--line); }
+  .chips { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 10px; }
   [hidden] { display: none !important; }
   .msg.user.queued { opacity: .6; }
   .msg.user.queued::after { content: ' (waiting)'; font-size: 12px; }
   .chips[hidden] { display: none; }
   .chips button { background: var(--surface); color: var(--primary); border: 1px solid var(--primary); padding: 8px 16px; }
-  .chips + form.reply { border-top: 0; }
   button { font: inherit; font-weight: 500; border: 0; border-radius: 20px; padding: 10px 18px; cursor: pointer; background: var(--primary); color: var(--on-primary); }
   button.text { background: none; color: var(--primary); }
   a.text { font-weight: 500; padding: 10px 18px; color: var(--primary); text-decoration: none; border-radius: 20px; }
@@ -111,21 +130,44 @@
   .entry label { display: block; text-align: left; margin: 8px 0; }
   .entry input { display: block; width: 100%; box-sizing: border-box; }
   .entry .err { color: var(--error); }
-  /* Phases: the plan of a large app, above the conversation. */
-  #phases { flex-shrink: 0; background: var(--surface); border-bottom: 1px solid var(--line); padding: 8px 16px; max-height: 40vh; overflow: auto; }
+  /* Phases: the plan of a large app. A panel beside the conversation; above it on a narrow screen. */
+  #phases { flex-shrink: 0; width: 380px; background: var(--surface); border-left: 1px solid var(--line); padding: 12px 16px; overflow: auto; }
   #phases[hidden] { display: none; }
-  #phases summary { cursor: pointer; font-weight: 500; padding: 4px 0; }
-  #phases ol { margin: 4px 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
-  #phases li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px; border-radius: 10px; background: var(--surface-2); }
-  #phases li.active { outline: 2px solid var(--primary); }
-  #phases li .t { flex: 1; min-width: 160px; }
-  #phases li small { color: var(--muted); }
-  #phases li button { padding: 6px 14px; }
+  #phases > details > summary { cursor: pointer; list-style: none; padding: 4px 0 8px; }
+  #phases > details > summary::-webkit-details-marker { display: none; }
+  #phases .ph-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  #phases .ph-head strong { font-size: 16px; font-weight: 500; }
+  #phases .ph-head small, #phases .ph-line { color: var(--muted); font-size: 12px; }
+  #phases .ph-head small::after { content: ""; display: inline-block; margin-left: 6px; vertical-align: 2px; border: 4px solid transparent; border-top-color: currentColor; border-bottom: 0; }
+  #phases details[open] .ph-head small::after { border-top: 0; border-bottom: 4px solid currentColor; }
+  #phases .ph-bar { display: block; height: 6px; margin: 8px 0 4px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+  #phases .ph-bar i { display: block; height: 100%; background: var(--core); border-radius: 3px; }
+  #phases .ph-line { display: block; }
+  #phases ol { margin: 8px 0 4px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+  #phases li { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; background: #fff; border: 1px solid var(--line); }
+  #phases li.active { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+  #phases li.approved { background: transparent; }
+  #phases .pc-head { display: flex; align-items: flex-start; gap: 10px; }
+  #phases .pc-mark { flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 500; background: var(--surface-2); color: var(--muted); }
+  #phases li.active .pc-mark { background: var(--primary); color: var(--on-primary); }
+  #phases li.approved .pc-mark { background: var(--core-bg); color: var(--core); }
+  #phases .pc-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #phases .pc-t small, #phases .pc-goal, #phases .pc-cost { color: var(--muted); font-size: 12px; }
+  #phases .pc-t strong { font-weight: 500; }
+  #phases .pc-goal { margin: 0 0 0 34px; }
+  #phases .pc-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-left: 34px; }
+  #phases .pc-cost { margin-right: auto; }
+  #phases li button { padding: 6px 12px; }
   #phases .perr { color: var(--error); margin: 4px 0; }
-  #phases .files { color: var(--muted); margin: 4px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .pst { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #fff; border: 1px solid var(--line); }
-  .pst.waiting { border-color: var(--primary); color: var(--primary); font-weight: 500; }
-  .pst.approved { background: #e8f5e9; border-color: #a5d6a7; }
+  #phases .files { color: var(--muted); margin: 4px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  @container (max-width: 900px) {
+    .ws-body { flex-direction: column; }
+    #phases { order: -1; width: auto; max-height: 40vh; border-left: 0; border-bottom: 1px solid var(--line); }
+  }
+  .pst { flex-shrink: 0; font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #fff; border: 1px solid var(--line); white-space: nowrap; }
+  .pst.working { border-color: var(--primary); color: var(--primary); }
+  .pst.waiting { border-color: var(--primary); background: var(--primary); color: var(--on-primary); font-weight: 500; }
+  .pst.approved { background: var(--core-bg); border-color: transparent; color: var(--core); }
   details.phase { border-top: 1px solid var(--line); padding-top: 6px; }
   details.phase > summary { cursor: pointer; color: var(--muted); font-weight: 500; padding: 4px 0; }
   details.phase > div { display: flex; flex-direction: column; gap: 10px; }
@@ -268,7 +310,7 @@
 <dialog class="am wide" id="delDialog">
   <form method="dialog" id="delForm">
     <h3 id="delTitle">Delete</h3>
-    <label class="choice"><input type="radio" name="delWhat" value="app" checked /><span>Delete the app in Dev Studio<small>Its files, conversation, preview and share link. What it made in your Ambivo sandbox stays there.</small></span></label>
+    <label class="choice"><input type="radio" name="delWhat" value="app" checked /><span>Delete the app in Dev Studio<small>Its files, conversation, preview, share link and deploy links. Its marketplace listing is deleted too. Companies that installed it keep it. What it made in your Ambivo sandbox stays there.</small></span></label>
     <label class="choice"><input type="radio" name="delWhat" value="all" /><span>Also remove what it made in my Ambivo sandbox<small>Its custom objects with their records and files, its sample records, and the Ambivo records tagged with its app key. Only in your sandbox.</small></span></label>
     <div id="delPlan" hidden></div>
     <label id="delConfirmRow" hidden>Type the app's name to confirm<input id="delConfirm" autocomplete="off" /></label>
@@ -312,7 +354,7 @@
 <dialog class="am wide" id="deployDialog">
   <form method="dialog" id="deployForm">
     <h3>Deploy to a client</h3>
-    <p id="deployText">Make a link and send it to your client's Ambivo admin. They sign in with their own account, see the custom objects the app adds, and click Install. You never see their password. Their company must be on the Pro plan.</p>
+    <p id="deployText">Make a link and send it to your client's Ambivo admin. They sign in with their own account, see the custom objects the app adds, and click Install. You never see their password. <span id="deployPro">Their company must be on the Pro plan.</span></p>
     <div class="share-link" id="deployLinkRow" hidden><input id="deployLink" readonly /><button type="button" class="text" id="deployCopy">Copy</button></div>
     <p class="note" id="deployLinkNote" hidden></p>
     <div id="deployLists"></div>
@@ -324,13 +366,20 @@
 <dialog class="am wide" id="marketDialog">
   <form method="dialog" id="marketForm">
     <h3>Publish to the marketplace</h3>
-    <p>Admins of any company on this Ambivo can find the app and install it themselves. Ambivo approves each version first. You can publish only a version Ambivo reviewed and certified.</p>
+    <p>List the app for companies on this Ambivo. Choose who can install it below. Ambivo approves each version first. You can publish only a version Ambivo reviewed and certified.</p>
     <div id="marketLists"></div>
     <label>Name <input name="name" maxlength="80" required /></label>
     <label>Summary, one line <input name="summary" maxlength="200" required /></label>
     <label>Description <textarea name="description" rows="5" maxlength="5000" required></textarea></label>
     <label>Version <input name="version" maxlength="60" required placeholder="1.2.0" /></label>
     <label>Screenshots, optional. One link per line, each starting with https://. Up to 8. <textarea name="screenshots" rows="2"></textarea></label>
+    <label>Category <select name="category" id="marketCategory"></select></label>
+    <label>Who can install it <select name="access" id="marketAccess">
+      <option value="open">Open: any company can install it for free</option>
+      <option value="locked">Locked: listed, companies ask you to deploy it</option>
+      <option value="private">Private: not listed</option>
+    </select></label>
+    <label id="marketContactRow" hidden><span id="marketContactLabel">Contact email</span> <input name="contact_email" id="marketContact" type="email" maxlength="254" autocomplete="email" /></label>
     <div class="err" id="marketErr" role="alert"></div>
     <div class="row"><button type="button" class="text" id="marketClose">Close</button><button id="marketGo">Publish</button></div>
   </form>
@@ -379,6 +428,7 @@
         <li><small>Dev Studio copies the app's screens, data model and scheduled jobs.</small></li>
         <li><small>Dev Studio leaves out records, chat history and job secrets.</small></li>
         <li><small>Import only zips that you or your team made.</small></li>
+        <li><small>An app in the zip must be Angular, like every app Dev Studio makes. A zip with only a brief is fine.</small></li>
       </ul>
     </div>
     <label>App name (optional)
@@ -676,19 +726,27 @@ function money(p) {
 
 function renderPhases() {
   const box = $('#phases'); if (!box) return;
+  showSub();
   const st = phaseState || {};
   const files = st.brief || [];
   box.hidden = !st.phased && !files.length;
   if (box.hidden) return;
-  const wasOpen = box.querySelector('details')?.open ?? true;
-  box.innerHTML = '<details><summary></summary><div class="perr" role="alert" hidden></div><div class="files"></div><ol></ol></details>';
+  // Open beside the chat on a wide screen; folded above it on a narrow one, so the chat keeps the room.
+  const wasOpen = box.querySelector('details')?.open ?? ($('#main').clientWidth > 900);
+  box.innerHTML = '<details><summary><span class="ph-head"><strong></strong><small></small></span></summary><div class="perr" role="alert" hidden></div><div class="files"></div><ol></ol></details>';
   const det = box.querySelector('details');
   det.open = wasOpen;
   const done = (st.list || []).filter((x) => x.status === 'approved').length;
-  det.querySelector('summary').textContent = st.phased
-    ? `Phases: ${done} of ${st.list.length} approved. Total so far: ${money(st.total || {})}.` +
-      (currentAssistant !== 'codex' && limitsNow?.phaseBudget ? ` Limit: $${limitsNow.phaseBudget} a phase.` : '')
-    : 'Client brief';
+  const sum = det.querySelector('summary');
+  sum.querySelector('strong').textContent = st.phased ? 'Phases' : 'Client brief';
+  if (st.phased) {
+    const n = st.list.length;
+    sum.querySelector('small').textContent = `${done} of ${n} approved`;
+    const bar = Object.assign(document.createElement('span'), { className: 'ph-bar' });
+    bar.append(Object.assign(document.createElement('i'), { style: `width: ${n ? Math.round((done / n) * 100) : 0}%` }));
+    sum.append(bar, Object.assign(document.createElement('span'), { className: 'ph-line', textContent: `Total so far: ${money(st.total || {})}.` +
+      (currentAssistant !== 'codex' && limitsNow?.phaseBudget ? ` Limit: $${limitsNow.phaseBudget} a phase.` : '') }));
+  }
   if (st.error) { const e = det.querySelector('.perr'); e.hidden = false; e.textContent = `The phase plan has a problem: ${st.error} Ask the assistant to fix docs/PHASES.md.`; }
   const fl = det.querySelector('.files');
   fl.append(Object.assign(document.createElement('span'), { textContent: files.length ? `Brief: ${files.map((f) => f.name).join(', ')}` : 'No brief file.' }));
@@ -699,26 +757,34 @@ function renderPhases() {
   fl.append(pick, addBtn);
   const ol = det.querySelector('ol');
   (st.list || []).forEach((ph, i) => {
+    // A card per phase: number (a tick once approved), title, status; the goal while it is still to do;
+    // then the cost and the buttons.
     const li = document.createElement('li');
-    if (ph.id === st.active) li.className = 'active';
-    const t = Object.assign(document.createElement('span'), { className: 't' });
-    t.append(`${i}. ${ph.title}`, Object.assign(document.createElement('small'), { textContent: ph.goal ? ` ${ph.goal}` : '' }));
-    li.append(t, Object.assign(document.createElement('span'), { className: `pst ${ph.status}`, textContent: STATUS[ph.status] || ph.status }),
-      Object.assign(document.createElement('small'), { textContent: currentAssistant !== 'codex' && limitsNow?.phaseBudget && ph.status === 'working' ? `${money(ph)} of $${limitsNow.phaseBudget}` : money(ph) }));
+    li.className = [ph.status, ph.id === st.active ? 'active' : ''].filter(Boolean).join(' ');
+    const head = Object.assign(document.createElement('div'), { className: 'pc-head' });
+    const t = Object.assign(document.createElement('span'), { className: 'pc-t' });
+    t.append(Object.assign(document.createElement('small'), { textContent: `Phase ${i}` }), Object.assign(document.createElement('strong'), { textContent: ph.title }));
+    head.append(Object.assign(document.createElement('span'), { className: 'pc-mark', textContent: ph.status === 'approved' ? '✓' : String(i), ariaHidden: 'true' }),
+      t, Object.assign(document.createElement('span'), { className: `pst ${ph.status}`, textContent: STATUS[ph.status] || ph.status }));
+    li.append(head);
+    if (ph.goal && ph.status !== 'approved') li.append(Object.assign(document.createElement('p'), { className: 'pc-goal', textContent: ph.goal }));
+    const foot = Object.assign(document.createElement('div'), { className: 'pc-foot' });
+    foot.append(Object.assign(document.createElement('span'), { className: 'pc-cost', textContent: ph.status === 'not_started' && !ph.cost && !ph.tokens ? '' : currentAssistant !== 'codex' && limitsNow?.phaseBudget && ph.status === 'working' ? `${money(ph)} of $${limitsNow.phaseBudget}` : money(ph) }));
     const btn = (label, action, cls = '') => Object.assign(document.createElement('button'), { type: 'button', className: cls, textContent: label, onclick: () => phaseAction(ph.id, action) });
-    if (ph.id === st.active && ph.status === 'waiting') li.append(btn('Approve phase', 'approve'));
-    if (ph.canStart) li.append(btn('Start phase', 'start'));
-    if (ph.status === 'approved' && !st.active) li.append(btn('Reopen', 'reopen', 'text'));
+    if (ph.id === st.active && ph.status === 'waiting') foot.append(btn('Approve phase', 'approve'));
+    if (ph.canStart) foot.append(btn('Start phase', 'start'));
+    if (ph.status === 'approved' && !st.active) foot.append(btn('Reopen', 'reopen', 'text'));
     if (ph.status !== 'not_started') {
       const view = Object.assign(document.createElement('button'), { type: 'button', className: 'text', textContent: 'Show messages' });
       view.onclick = () => { const g = document.querySelector(`details.phase[data-phase="${ph.id}"]`); if (g) { g.open = true; g.scrollIntoView({ behavior: 'smooth' }); } };
-      li.append(view);
+      foot.append(view);
     }
     if (ph.shots > 0) {
       const shots = Object.assign(document.createElement('button'), { type: 'button', className: 'text', textContent: `Screens (${ph.shots})` });
       shots.onclick = () => showShots(current, ph);
-      li.append(shots);
+      foot.append(shots);
     }
+    li.append(foot);
     ol.append(li);
   });
 }
@@ -798,6 +864,7 @@ function add(ev) {
       projectTokens += ev.tokens;
       add({ kind: 'status', text: `This step used ${ev.tokens.toLocaleString()} tokens. This app so far: ${projectTokens.toLocaleString()} tokens.` });
     }
+    showSub();
     return;
   }
   const div = document.createElement('div');
@@ -825,6 +892,48 @@ function setWorking(on) {
   b.textContent = on ? 'Send when it finishes' : 'Send';
 }
 
+// The header's menus (App, Release). One open at a time; a click outside, Escape or picking an item closes it.
+function closeMenus(except = null) {
+  for (const m of document.querySelectorAll('.menu')) {
+    if (m === except) continue;
+    m.querySelector('.menu-list').hidden = true;
+    m.firstElementChild.setAttribute('aria-expanded', 'false');
+  }
+}
+function wireMenus(root) {
+  for (const m of root.querySelectorAll('.menu')) {
+    const btn = m.firstElementChild, list = m.querySelector('.menu-list');
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const opening = list.hidden;
+      closeMenus(m);
+      list.hidden = !opening;
+      btn.setAttribute('aria-expanded', String(opening));
+      if (opening) list.querySelector('button')?.focus();
+    };
+    list.addEventListener('click', () => closeMenus());
+  }
+}
+document.addEventListener('click', (e) => { if (!e.target.closest?.('.menu')) closeMenus(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const open = [...document.querySelectorAll('.menu')].find((m) => !m.querySelector('.menu-list').hidden);
+  if (!open) return;
+  closeMenus();
+  open.firstElementChild.focus();   // back to the menu's button, so the keyboard is not lost
+});
+
+// The line under the app's name: what it cost so far, and how far the phases are.
+function showSub() {
+  const sub = $('#wsSub'); if (!sub) return;
+  const st = phaseState || {};
+  // A phased app shows the plan's own total, the same number as the phase panel.
+  const spent = st.phased ? `${money(st.total || {})} so far`
+    : currentAssistant === 'codex' ? `${projectTokens.toLocaleString()} tokens so far` : `$${projectCost.toFixed(2)} so far`;
+  const done = (st.list || []).filter((x) => x.status === 'approved').length;
+  sub.textContent = st.phased ? `${done} of ${st.list.length} phases approved · ${spent}` : spent;
+}
+
 let openSeq = 0;   // a later open() wins over one still loading, so two event streams never share the page
 async function open(id) {
   const seq = ++openSeq;
@@ -833,12 +942,26 @@ async function open(id) {
   if (seq !== openSeq) return;
   source?.close();
   $('#main').innerHTML = `
-    <header><h2></h2><a class="text" id="preview" target="_blank" rel="noopener">Preview</a><button class="text" id="model">Data model</button><button class="text" id="jobs">Jobs</button><button class="text" id="guide">User guide</button><button class="text" id="limits">Spending limit</button><button class="text" id="dl">Download zip</button><button class="text" id="review">Review</button>${me?.local ? '' : '<button class="text" id="share"></button>'}${me?.mode === 'server' ? '<button class="text" id="deploy">Deploy</button><button class="text" id="market">Publish</button>' : ''}${me?.canPush ? '<button class="text" id="push">Push to GitHub</button>' : ''}<button class="text" id="del">Delete</button></header>
-    <section id="phases" hidden></section>
-    ${p.keyed ? '' : `<div class="banner">Dev Studio has no ${KEYS[providerOf(p)].name} for you. You will be asked for it when you send your next message, or <button class="text" id="rekey">Enter it now</button></div>`}
-    <div id="log"></div>
-    <div id="chips" class="chips" hidden></div>
-    <form class="reply"><textarea id="text" rows="3" placeholder="Answer all the questions here in one message, for example: 1. One client. 2. Lead Sources, leadsources. 3. …"></textarea><button id="send">Send</button></form>`;
+    <header><div class="ws-title"><h2></h2><small id="wsSub"></small></div>
+      <nav class="ws-actions" aria-label="App actions">
+        <a class="text" id="preview" target="_blank" rel="noopener">Preview</a>${me?.local ? '' : '<button class="text" id="share"></button>'}
+        <div class="menu"><button type="button" aria-haspopup="menu" aria-expanded="false">App</button><div class="menu-list" role="menu" hidden>
+          <button type="button" role="menuitem" id="model">Data model</button><button type="button" role="menuitem" id="jobs">Jobs</button><button type="button" role="menuitem" id="guide">User guide</button><button type="button" role="menuitem" id="limits">Spending limit</button><button type="button" role="menuitem" id="dl">Download zip</button><hr /><button type="button" role="menuitem" class="danger-text" id="del">Delete</button>
+        </div></div>
+        <div class="menu"><button type="button" aria-haspopup="menu" aria-expanded="false">Release</button><div class="menu-list" role="menu" hidden>
+          <button type="button" role="menuitem" id="review">Review</button>${me?.mode === 'server' ? '<button type="button" role="menuitem" id="deploy">Deploy</button><button type="button" role="menuitem" id="market">Publish</button>' : ''}${me?.canPush ? '<button type="button" role="menuitem" id="push">Push to GitHub</button>' : ''}
+        </div></div>
+      </nav></header>
+    <div class="ws-body">
+      <div class="chat">
+        ${p.keyed ? '' : `<div class="banner">Dev Studio has no ${KEYS[providerOf(p)].name} for you. You will be asked for it when you send your next message, or <button class="text" id="rekey">Enter it now</button></div>`}
+        <div id="log"></div>
+        <div id="chips" class="chips" hidden></div>
+        <form class="reply"><textarea id="text" rows="3" placeholder="Answer all the questions here in one message, for example: 1. One client. 2. Lead Sources, leadsources. 3. …"></textarea><button id="send">Send</button></form>
+      </div>
+      <section id="phases" aria-label="Phases" hidden></section>
+    </div>`;
+  wireMenus($('#main header'));
   $('header h2').textContent = p.assistant === 'codex' ? `${p.name} (Codex)` : p.name;
   $('#dl').onclick = () => downloadZip(id);
   $('#model').onclick = () => showDataModel(id);
@@ -874,7 +997,10 @@ async function open(id) {
   };
   live = false; lastAssistant = ''; projectCost = 0; projectTokens = 0;
   currentAssistant = p.assistant; phaseState = p.phases || null; limitsNow = p.limits || null;
-  renderPhases();
+  renderPhases(); showSub();
+  // Open the phase panel at the phase in progress. Only the panel scrolls.
+  const box = $('#phases'), act = box?.querySelector('li.active');
+  if (act) box.scrollTop = Math.max(0, act.offsetTop - box.offsetTop - 8);
   source = new EventSource(`/api/projects/${id}/events`);
   source.onmessage = (m) => add(JSON.parse(m.data));
   loadList();
@@ -1421,6 +1547,8 @@ function reviewApp(id) {
 
 function deployApp(id) {
   const dlg = $('#deployDialog'), err = $('#deployErr'), go = $('#deployGo'), lists = $('#deployLists');
+  // A private install's cluster bills its own companies: there is no Ambivo plan to name.
+  $('#deployPro').hidden = !!me?.private;
   const fmt = (t) => new Date(t).toLocaleString();
   const STATUS = { open: 'Waiting for the admin', done: 'Used', revoked: 'Stopped', expired: 'Ended' };
   const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
@@ -1486,15 +1614,50 @@ function marketApp(id) {
   const fmt = (t) => (t ? new Date(t > 1e12 ? t : t * 1000).toLocaleString() : '');
   const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
   const STATUS = { pending: 'Waiting for approval', approved: 'Approved', rejected: 'Not approved' };
+  const ACCESS = { open: 'Open', locked: 'Locked', private: 'Private' };
+  // The categories Core lists (marketplace_service.CATEGORIES); the server's list replaces this one.
+  const CATS = [['sales', 'Sales'], ['marketing', 'Marketing'], ['service', 'Customer service'], ['operations', 'Operations'],
+    ['inventory', 'Inventory and stock'], ['finance', 'Finance'], ['people', 'People and HR'], ['field', 'Field work'],
+    ['projects', 'Projects'], ['reporting', 'Reports'], ['other', 'Other']].map(([key, label]) => ({ key, label }));
+  const EMAIL_RE = /^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$/;
+  const fillCategories = (cats) => {
+    const keep = f.category.value || 'other';
+    f.category.textContent = '';
+    for (const c of cats) { const o = el('option', c.label); o.value = c.key; f.category.append(o); }
+    f.category.value = cats.some((c) => c.key === keep) ? keep : 'other';
+  };
+  // Locked needs a contact email. Open may show one for questions. Private is not listed, so it has none.
+  const accessShown = () => {
+    const a = f.access.value, locked = a === 'locked';
+    $('#marketContactRow').hidden = a === 'private';
+    f.contact_email.required = locked;
+    $('#marketContactLabel').textContent = locked ? 'Contact email. Companies write here to ask you to deploy the app.'
+      : 'Contact email for questions, optional. It is shown on the app.';
+    if (locked && !f.contact_email.value && me?.ambivo?.email) f.contact_email.value = me.ambivo.email;
+  };
+  if (!f.category.options.length) fillCategories(CATS);
+  f.access.onchange = accessShown;
+  accessShown();
   async function load() {
     lists.textContent = '';
     let st;
     try { st = await api(`/api/projects/${id}/market`); } catch (e) { err.textContent = e.message; return; }
     if (st.signIn) lists.append(el('p', 'Sign in to Ambivo in Dev Studio to see the listing and publish.', 'note'));
     if (st.error) err.textContent = st.error;
+    if (Array.isArray(st.categories) && st.categories.length) fillCategories(st.categories);
+    let filled = false;
     for (const l of st.listings) {
       const box = el('div', undefined, 'review');
       box.append(el('h4', `${l.name}: ${STATUS[l.status] || l.status}`));
+      if (l.access) box.append(el('p', `Who can install it: ${ACCESS[l.access] || l.access}.${l.access === 'locked' && l.contact_email ? ` Companies ask ${l.contact_email} for it.` : ''}`, 'note'));
+      if (!filled) {
+        // The form starts from what the listing has now.
+        filled = true;
+        if (l.category) f.category.value = l.category;
+        if (l.access && ACCESS[l.access]) f.access.value = l.access;
+        if (l.contact_email) f.contact_email.value = l.contact_email;
+        accessShown();
+      }
       if (l.version) box.append(el('p', `Admins can install version ${l.version}.`));
       if (l.pending_version) box.append(el('p', `Version ${l.pending_version} is waiting for approval.`));
       if (l.status === 'rejected' && l.reject_reason) box.append(el('p', `Why: ${l.reject_reason}`, 'err'));
@@ -1523,9 +1686,13 @@ function marketApp(id) {
     e.preventDefault();
     go.disabled = true; err.textContent = '';
     const screenshots = f.screenshots.value.split('\n').map((x) => x.trim()).filter(Boolean);
+    const access = f.access.value, contactEmail = f.contact_email.value.trim();
+    if (access === 'locked' && !contactEmail) { err.textContent = 'A locked app needs a contact email, so companies can ask you for it.'; go.disabled = false; return; }
+    if (access !== 'private' && contactEmail && !EMAIL_RE.test(contactEmail)) { err.textContent = 'Enter a valid contact email.'; go.disabled = false; return; }
     try {
       await api(`/api/projects/${id}/market`, { method: 'POST', body: JSON.stringify({
-        name: f.name.value, summary: f.summary.value, description: f.description.value, version: f.version.value.trim(), screenshots }) });
+        name: f.name.value, summary: f.summary.value, description: f.description.value, version: f.version.value.trim(), screenshots,
+        category: f.category.value, access, contact_email: access === 'private' ? '' : contactEmail }) });
       await load();
     } catch (e2) { err.textContent = e2.message; }
     finally { go.disabled = false; }

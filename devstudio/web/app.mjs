@@ -33,8 +33,8 @@ import { parsePhases, PhasesError, newPhases, mergePhases, findPhase, cannotStar
   PHASE0, PHASES_FILE, PHASE_DOCS, PHASE_ID, handoffFile } from './phases.mjs';
 import { startSignIn, finishSignIn, signOut as ambivoSignOut, DEFAULT_API as AMBIVO_DEFAULT_API } from './ambivo-signin.mjs';
 import { createDeploy } from './deploy.mjs';
-import { createMarket, BROWSE } from './market.mjs';
-import { aboutProblems, certificateProblem, projectReader } from './about.mjs';
+import { createMarket, BROWSE, withMarketFooter, isPartnerCluster } from './market.mjs';
+import { aboutProblems, certificateProblem, projectReader, CERTIFICATE_FILE } from './about.mjs';
 import { createReviews, createRemoteReviews, hiddenFiles, reviewTarKey } from './review.mjs';
 import { createKeyRelay, RELAY_ROUTE, scrub } from './keyrelay.mjs';
 import { fingerprint } from './fingerprint.mjs';
@@ -1672,14 +1672,16 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     emit(newId, { kind: 'note', imported: { file: fileName, files: count }, text: `Imported from ${fileName}: ${count} ${count === 1 ? 'file' : 'files'}.` });
     if (plan.leftOut) emit(newId, { kind: 'note', text: leftOutNote(plan.leftOut, plan.leftOutKinds) });
     if (certificateRemoved) emit(newId, { kind: 'note', text: CERTIFICATE_NOTE });
-    if (!plan.ambivoApp) emit(newId, { kind: 'note', text: PLAIN_NOTE });
-    log(`project ${newId}: imported ${count} files from a zip (${Math.round(bytes / 1024)} KB), ${plan.leftOut} left out${plan.ambivoApp ? '' : ', no Ambivo app'}`);
+    // A brief with no app yet is a project still to be built: the plain-project note would say the wrong thing.
+    const plain = !plan.ambivoApp && !plan.briefOnly;
+    if (plain) emit(newId, { kind: 'note', text: PLAIN_NOTE });
+    log(`project ${newId}: imported ${count} files from a zip (${Math.round(bytes / 1024)} KB), ${plan.leftOut} left out${plan.briefOnly ? ', a brief and no app' : plain ? ', no Ambivo app' : ''}`);
     // A plan (docs/PHASES.md) in the zip makes this a project built in phases, as after a first conversation.
     try { await syncPhases(newId, null); } catch (err) { log(`project ${newId}: phases: ${err.message}`); }
     // Saved to storage now, so the import is there after a restart or on another server.
     if (files) await files.save(newId).catch((err) => log(`project ${newId}: saving files: ${err.message}`));
     return [201, { id: newId, name, files: count, leftOut: plan.leftOut, certificateRemoved, ambivoApp: plan.ambivoApp,
-      ...(plan.ambivoApp ? {} : { notice: PLAIN_NOTE }) }];
+      ...(plain ? { notice: PLAIN_NOTE } : {}) }];
   }
 
   // ---- phases -------------------------------------------------------------------------------
@@ -1875,9 +1877,32 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     let codeSha256;
     try { codeSha256 = fingerprint(parseTar(await readAll(driver.exportTar(id).stdout, 60 << 20))); }
     catch (err) { return [409, { error: `The app's files could not be read: ${err.message}`, certificate: true }]; }
-    const problem = await certificateProblem(r.read, { ...app, codeSha256 }, coreGet);
+    // Keep the certificate file exactly as the check read it. The reviewed copy leaves it out (the
+    // fingerprint cannot cover the file that signs it), so an install writes this text back in.
+    let certificate = null;
+    const read = async (rel) => { const t = await r.read(rel); if (rel === CERTIFICATE_FILE) certificate = t; return t; };
+    const problem = await certificateProblem(read, { ...app, codeSha256 }, coreGet);
     if (problem) log(`project ${id}: deploy link refused, certificate: ${problem}`);
-    return problem ? [409, { error: problem, certificate: true }] : { ok: true, codeSha256 };
+    return problem ? [409, { error: problem, certificate: true }] : { ok: true, codeSha256, certificate };
+  }
+
+  /** The app is being deleted: its review copies (reviews/code/<sha>.tar), unless another app has the same code. */
+  async function forgetReviewCopies(project, more = []) {
+    const shas = new Set([...(project.reviews ?? []).map((r) => r.code_sha256), ...more]
+      .filter((x) => /^[0-9a-f]{64}$/.test(String(x))));
+    if (!shas.size) return 0;
+    let others = [];
+    try { others = (await store.listAll()).filter((x) => x.id !== project.id); }
+    catch (err) { log(`project ${project.id}: listing apps to keep shared review copies: ${err.message}`); return 0; }
+    for (const o of others) {
+      for (const r of o.reviews ?? []) shas.delete(r.code_sha256);
+      for (const l of o.deployLinks ?? []) shas.delete(l.codeSha256);
+    }
+    let removed = 0;
+    for (const sha of shas) {
+      try { await stateObjects.delete(reviewTarKey(sha)); removed += 1; } catch (err) { log(`project ${project.id}: deleting review copy ${sha.slice(0, 12)}: ${err.message}`); }
+    }
+    return removed;
   }
 
   /** The files of a reviewed version, from the frozen copy the review kept (reviews/code/<sha>.tar). */
@@ -1893,9 +1918,12 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
    * that frozen copy, never the partner's own container (where a process they started could read the client
    * admin's session). The container is removed afterwards.
    */
-  async function runReviewed(codeSha256, short, argv, env, { key = reviewTarKey(codeSha256) } = {}) {
+  async function runReviewed(codeSha256, short, argv, env, { key = reviewTarKey(codeSha256), certificate = null } = {}) {
     const obj = await stateObjects.get(key);
     if (!obj) return { code: 1, out: '', err: 'Error: The reviewed copy of this version is missing. Submit the app for review again.' };
+    // install.mjs sends the app's certificate from src/install/ambivo-certificate.json, and Core refuses
+    // an install without it. The reviewed copy has no such file, so it is written in from the link or listing.
+    if (!certificate) return { code: 1, out: '', err: 'Error: This link or listing has no certificate. Make a new deploy link, or publish the version again.' };
     const cid = `deploy-${short}`;
     await driver.remove(cid).catch(() => {});
     try {
@@ -1910,6 +1938,13 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         c.stdin.end(obj.body);
       });
       if (untar.code !== 0) return { code: 1, out: '', err: `Error: The app could not be unpacked: ${String(untar.err).slice(-300)}` };
+      const wrote = await new Promise((resolve) => {
+        const c = driver.exec(cid, ['sh', '-c', `cat > /work/app/${CERTIFICATE_FILE}`], { workdir: '/work', interactive: true });
+        c.on('error', () => resolve(1));
+        c.on('close', (code) => resolve(code));
+        c.stdin.end(certificate);
+      });
+      if (wrote !== 0) return { code: 1, out: '', err: 'Error: The certificate could not be written for the install. Try again.' };
       return await runIn(cid, argv, env);
     } finally {
       await driver.remove(cid).catch((e) => log(`deploy ${short}: removing its container: ${e.message}`));
@@ -1968,6 +2003,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     },
   }) : null;
   const MARKET_ROUTE = /^\/market\/install\/([A-Za-z0-9_-]{6,64})(?:\/(info|sign-in|verify|install|cancel))?$/;
+  // The marketplace pages' shared footer: the data center from the region, and on a partner cluster "About this server".
+  const marketFooterOpts = { region: config.dataRegion, partnerCluster: isPartnerCluster(config), legalLinks: config.legalLinks };
   // One browser's visit to the install page. __Host-: only this exact host may set it.
   const MARKET_COOKIE = cookieBase.secure ? '__Host-ds_market' : 'ds_market';
 
@@ -2078,7 +2115,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
           'Referrer-Policy': 'no-referrer' });
-        return res.end(readFileSync(join(HERE, 'public', 'market-list.html')));
+        return res.end(withMarketFooter(readFileSync(join(HERE, 'public', 'market-list.html'), 'utf8'), marketFooterOpts));
       }
       const ma = market && url.pathname.match(/^\/market\/api\/(info|sign-in|verify|cancel|apps|installed)$/);
       if (ma) {
@@ -2087,7 +2124,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         let out;
         try {
           if (act === 'info' && req.method === 'GET') out = await market.browseInfo(visit);
-          else if (act === 'apps' && req.method === 'GET') out = await market.apps(visit);
+          else if (act === 'apps' && req.method === 'GET') out = await market.apps(visit, url.searchParams);
           else if (act === 'installed' && req.method === 'GET') out = await market.installed(visit);
           else if (act === 'sign-in' && req.method === 'POST') out = await market.signIn(BROWSE, visit, await readBody(req, 10000));
           else if (act === 'verify' && req.method === 'POST') out = await market.verify(BROWSE, visit, await readBody(req, 10000));
@@ -2109,7 +2146,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         if (!act && req.method === 'GET') {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
             'Referrer-Policy': 'no-referrer' });
-          return res.end(readFileSync(join(HERE, 'public', 'market.html')));
+          return res.end(withMarketFooter(readFileSync(join(HERE, 'public', 'market.html'), 'utf8'), marketFooterOpts));
         }
         const visit = parseCookies(req.headers.cookie)[MARKET_COOKIE] || '';
         let out;
@@ -2192,6 +2229,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       if (req.method === 'GET' && url.pathname === '/api/me') {
         return json(res, 200, {
           mode: serverMode ? 'server' : 'laptop', login: serverMode ? user.login : null, admin: serverMode && isAdmin(user),
+          private: !!config.private,
           trialNotice: serverMode && !!config.trialNotice,
           local: driver.kind === 'local', projectsRoot: driver.kind === 'local' ? driver.root : undefined,
           claudeSignedIn: ownLogin(),
@@ -2607,6 +2645,16 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       if (!sub && req.method === 'DELETE') {
         // Removing the container mid-run would cut off a run the partner is paying for.
         if (busy.has(id)) return json(res, 409, { error: 'The assistant is working, or a removal is running. Delete the app when it finishes.' });
+        // Its marketplace listing goes first: a refusal (not signed in to Ambivo) keeps the app, to try again.
+        let published = [];
+        if (market) {
+          const [code, out] = await market.forgetApp(p);
+          if (code !== 200) return json(res, code, out);
+          published = out.codeShas || [];
+        }
+        const links = deploy ? await deploy.forgetApp(p) : 0;
+        const reviewCopies = await forgetReviewCopies(p, published);
+        log(`project ${id}: deleted with ${links} deploy link(s) and ${reviewCopies} review copy(ies)`);
         await driver.remove(id);
         await share.remove(id);
         await store.remove(id);

@@ -47,6 +47,7 @@ import { ScrollDirective } from './scroll.directive';
   host: {
     '[attr.data-am-surface]': 'amSurface()',
     '[attr.data-am-surface-fill]': 'amSurfaceFill() ? "" : null',
+    '[attr.data-am-surface-outline]': 'amSurfaceOutline() ? "" : null',
     '[style.--am-surface-radius]': 'radiusVar()',
   },
 })
@@ -61,6 +62,9 @@ export class SurfaceDirective {
 
   /** Fill the parent's height — for a surface that wraps a page/panel scroller. */
   readonly amSurfaceFill = input(false, { transform: booleanAttribute });
+
+  /** Outlined card: an outline-variant hairline around the surface. */
+  readonly amSurfaceOutline = input(false, { transform: booleanAttribute });
 
   /** Same-host coordination (documented pattern — see class JSDoc). */
   protected readonly scrollSibling = inject(ScrollDirective, { optional: true, self: true });

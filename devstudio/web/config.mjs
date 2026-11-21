@@ -75,6 +75,20 @@ export const AMBIVO_API_HOSTS = new Set(['ingress.ambivo.com', 'api.ambivo.com',
 const isOn = (v) => String(v || '').trim().toLowerCase() === 'on';
 const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
 
+/** The marketplace's legal links, from DEVSTUDIO_LEGAL_<KEY>_URL. Unset or not https: left out. */
+export const LEGAL_LINKS = [
+  ['privacy', 'PRIVACY', 'Privacy policy'], ['terms', 'TERMS', 'Terms of use'], ['notice', 'NOTICE', 'Legal notice'],
+  ['cookie', 'COOKIE', 'Cookie policy'], ['dpa', 'DPA', 'Data processing agreement'],
+];
+export function legalLinksFrom(env) {
+  const out = {};
+  for (const [key, name] of LEGAL_LINKS) {
+    const v = String(env[`DEVSTUDIO_LEGAL_${name}_URL`] || '').trim();
+    if (/^https:\/\/[^\s"'<>]+$/.test(v)) out[key] = v;
+  }
+  return out;
+}
+
 export function loadConfig(env = process.env) {
   const publicUrl = String(env.DEVSTUDIO_PUBLIC_URL || '').replace(/\/+$/, '');
   const serverMode = !!publicUrl;
@@ -132,6 +146,10 @@ export function loadConfig(env = process.env) {
     kmsKeyId: env.DEVSTUDIO_KMS_KEY_ID || '',
     kmsEndpoint: env.DEVSTUDIO_KMS_ENDPOINT || '',   // tests only: a fake KMS
     region: env.AWS_REGION || env.AWS_DEFAULT_REGION || 'us-east-1',
+    // The region this install runs in, with no default: the marketplace footer names its data center from it.
+    dataRegion: env.AWS_REGION || env.AWS_DEFAULT_REGION || '',
+    // The legal pages the marketplace footer links (the console sets them per cluster). Only https URLs.
+    legalLinks: legalLinksFrom(env),
     // Server mode: keep projects, histories, keys and project files in this S3 bucket instead of
     // DEVSTUDIO_DATA only, so a second server could run Dev Studio. Empty: everything stays local.
     s3Bucket: env.DEVSTUDIO_S3_BUCKET || '',
@@ -210,12 +228,19 @@ export function loadConfig(env = process.env) {
     if (cfg.partnerProg.on) off.push('Partner Program source');
     if (cfg.partnerProg.apply.on) off.push('apply');
     if (cfg.partnerProg.notify.on) off.push('access emails');
-    if (cfg.reviewSecret || cfg.reviewAnthropicKey) off.push('app review');
     cfg.partnerProg.on = false;
     cfg.partnerProg.apply.on = false;
     cfg.partnerProg.notify.on = false;
-    cfg.reviewSecret = '';
-    cfg.reviewAnthropicKey = '';
+    // App review stays on with BOTH keys: the runner key of this cluster's own Core and an Anthropic
+    // key for the review agent (the console's copy-secrets sets them). The runner sends reviews to
+    // DEVSTUDIO_AMBIVO_API, so the code stays on the cluster; its Core signs the certificate and its
+    // superadmin decides in Tenant Admin. With only one key, review is off: Deploy needs a certificate,
+    // and a half-set install would take submissions it can never finish.
+    if (!(cfg.reviewSecret && cfg.reviewAnthropicKey)) {
+      if (cfg.reviewSecret || cfg.reviewAnthropicKey) off.push('app review');
+      cfg.reviewSecret = '';
+      cfg.reviewAnthropicKey = '';
+    }
   }
   if (serverMode) {
     const missing = [];

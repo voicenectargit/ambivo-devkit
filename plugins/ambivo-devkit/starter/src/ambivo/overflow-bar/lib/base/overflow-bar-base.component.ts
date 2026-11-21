@@ -18,7 +18,11 @@ import { computeHiddenIds, sortItems } from '../utils/overflow-utils';
 import { MatMenu } from '@angular/material/menu';
 import { Router } from '@angular/router';
 
-export type ButtonAppearance = 'text' | 'filled' | 'elevated' | 'outlined' | 'tonal';
+/**
+ * A button's look. `pill` is a group's look, not a button's: the buttons sit in a rounded track,
+ * `text` until one is set `filled` to mark it selected — a segmented control that still folds.
+ */
+export type ButtonAppearance = 'text' | 'filled' | 'elevated' | 'outlined' | 'tonal' | 'pill';
 
 export interface OverflowBarItem {
   id: string;
@@ -71,7 +75,9 @@ export abstract class OverflowBarBaseComponent<
   align = input<Alignment>('left');
 
   /** Gap between items for overflow calculation - 0 for tabs, 8 for buttons */
-  protected itemGap = 0;
+  protected get itemGap(): number {
+    return 0;
+  }
 
   // Items input - for programmatic usage
   nodes = input<T[]>([]);
