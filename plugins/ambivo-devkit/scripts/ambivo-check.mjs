@@ -58,6 +58,8 @@ const RULES = [
     'This route is being retired. Use the current verbed route; see the ambivo-api skill.'],
   ['mat-dialog', 'error', (t) => lines(t, /\bMatDialog\b|MAT_DIALOG_DATA|MatDialogRef|afterClosed\(|mat-dialog-/),
     'Dialogs are the CDK Dialog with DialogLayout (@am/shared/ui/common), never MatDialog.'],
+  ['status-chip', 'warning', (t) => lines(t, /<mat-chip[\s>]/),
+    'A status is <am-status tone label>, a tag or a count of what is missing is <am-tag> (src/app/ui). Chips are only for choosing values in a form (mat-chip-grid, mat-chip-option).'],
   ['decorator-io', 'error', (t) => lines(t, /@(Input|Output|HostBinding|HostListener)\(/),
     'Use input() / output() and the host object, not decorators.'],
   ['ng-class', 'error', (t) => lines(t, /\[ngClass\]|\[ngStyle\]|\bngClass\b|\bngStyle\b/),
