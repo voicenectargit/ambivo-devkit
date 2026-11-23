@@ -407,9 +407,10 @@ components, not its own. The code check (`ambivo-check`) refuses the common ways
 
 - Build layout from the atoms, not hand-written flex and margins. When an atom almost fits, use it anyway.
 - Empty, error and loading states of a block are `am-block-status`.
-- A status (Open, In trials, Approved) is an Angular Material chip: `<mat-chip>` from `MatChipsModule`,
-  with an icon as `<mat-icon matChipAvatar>`. The starter's theme styles it. Never build a chip from a
-  `span` with your own padding, radius and icon size.
+- A record's status (Open, In trials, Approved) is `<am-status>`: a coloured dot and the label. Tags, a
+  stage name and a count of what is missing are `<am-tag>`. Both are in `src/app/ui` (see "Page
+  layouts"). Never build a status or tag from a `span` with your own colours, padding and radius, and
+  never use `<mat-chip>` to show one. Chips are for choosing values in a form (`mat-chip-grid`).
 - Native control flow only: `@if`, `@for`, `@switch`. `[class.x]` / `[style.x]`, never `ngClass` / `ngStyle`.
 - Action rows are `am-button-group`.
 - Filters above a list or report sit in one row (`amCluster`) on a wide screen and wrap on a phone. Never
@@ -493,6 +494,76 @@ action at the right of the title row.
 
 Detail pages (`projects/:id`) are child routes without a menu entry. Keep the menu to one level.
 Do not build a second menu component, and do not put the menu in `src/ambivo/`.
+
+### Page layouts
+
+Pages follow Ambivo's own (Figma: the CRM file, Records page). Build them from these pieces, in this
+order, and do not invent other arrangements:
+
+| Piece | From | Use |
+|---|---|---|
+| `am-header` | `@am/crm/ui/layout` | Page title (`level="display-small"`, `headline-large` on a record page), one-line `hint`, main action in `<div actions>` |
+| `am-highlight-card` | `src/app/ui` | A count in a card (label, `icon`, `tone`, `count`, `(picked)`). A row of them above a list, or as a dashboard |
+| `am-tabs` / `am-tab` | `@am/shared/ui/overflow-bar` | Status tabs over a list, each with a coloured dot and a count; tabs of a queue |
+| `am-status` | `src/app/ui` | A record's status: dot + label, `tone` + `label` |
+| `am-tag` | `src/app/ui` | Tags, a stage, a count of what is missing (`tone="error"`) |
+| `am-field-section`, `am-field-row` | `src/app/ui` | A record's fields: small section heading, then icon + label on the left, the value on the right |
+| `am-block-status` | `@am/crm/ui/layout` | Empty, error and loading states |
+
+**Tones.** Every colour of a status comes from the theme's five tones, never a colour of your own:
+`neutral` (draft, archived), `primary` (active, in progress), `success` (done, approved, paid), `warning`
+(waiting, due soon), `error` (overdue, refused, missing). A tab's dot uses the same tone:
+`[color]="'var(--am-tone-' + tone + '-fg)'"`.
+
+**List page:**
+
+```html
+<div amInset="lg" amStack amStackGap="md">
+  <am-header level="display-small" i18n-heading heading="Projects" i18n-hint hint="Every project in your company, its stage and what is still missing.">
+    <div actions amCluster amClusterJustify="end">
+      <button matButton="filled" type="button" (click)="create()"><mat-icon>add</mat-icon><span i18n>New project</span></button>
+    </div>
+  </am-header>
+
+  <div amCluster amClusterGap="sm">   <!-- optional: the counts people act on -->
+    <am-highlight-card i18n-label label="Overdue" icon="event_busy" tone="error" [count]="overdue()" (picked)="status.set('overdue')" />
+  </div>
+
+  <am-tabs [active]="status()" (activeChange)="status.set($event)">
+    <am-tab id="" [label]="allLabel()" color="var(--mat-sys-on-surface)" />
+    @for (s of statuses(); track s.key) {
+      <am-tab [id]="s.key" [label]="s.label + ' (' + s.count + ')'" [color]="'var(--am-tone-' + s.tone + '-fg)'" />
+    }
+  </am-tabs>
+
+  <div class="table-scroll">
+    <table mat-table [dataSource]="rows()">
+      <!-- name column: a link to the record page; a stage: <am-tag>; missing: <am-tag tone="error">;
+           status: <am-status [tone]="..." [label]="..." />; amounts right-aligned -->
+    </table>
+  </div>
+  <mat-paginator ... />
+</div>
+```
+
+with `.table-scroll { overflow-x: auto } table { inline-size: 100%; min-inline-size: 760px } td, th { white-space: nowrap }`.
+Search and filters, when the list has them, sit in one `amCluster` row between the tabs and the table.
+
+**Record page:** a back link (`<a matButton routerLink="/projects"><mat-icon>arrow_back</mat-icon>Projects</a>`),
+then `am-header` with the record's name as `heading`, what it belongs to as `hint`, and the next step as
+the main action with a `more_vert` menu beside it. Under it, the status (`am-status`) and any `am-tag`s in
+one `amCluster`. Then `<mat-tab-group mat-stretch-tabs="false" mat-align-tabs="start">` with an icon and
+a count in each tab label ("Checklist (6 missing)"). The first tab is the fields, in
+`am-field-section`s of `am-field-row`s, at most about 760px wide. A field that can be changed has a
+text `Change` button in its row.
+
+**Queue of things to decide** (approvals, requests): `am-header` with a hint that says how many are
+waiting, `am-tabs` per kind with counts, then a table with one row each. The row's actions sit at the
+end: the decline as a text button (`matButton`), the main decision as `matButton="tonal"` with an icon.
+An empty tab is `am-block-status`.
+
+**Dashboard:** `am-header`, then rows of `am-highlight-card`s, each opening the list it counts. Charts
+or tables below them, each in its own `amSurface` card.
 
 ### Dialogs
 
