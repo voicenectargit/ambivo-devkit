@@ -1443,7 +1443,6 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
 
   // ---- importing a project from a zip ------------------------------------------------------
   const CERTIFICATE_NOTE = 'The review certificate in the zip was removed. Submit the app for review here.';
-  const PLAIN_NOTE = 'This file has no Ambivo app in it. Dev Studio imported it as a plain project. Dev Studio cannot review or install it.';
   // Upload links (importlinks.mjs): server mode with the S3 state bucket only.
   const importLinks = serverMode && objects?.presignPut
     ? createImportLinks({ objects, tmpDir: join(config.data, 'tmp', 'imports'), log }) : null;
@@ -1674,16 +1673,12 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     emit(newId, { kind: 'note', imported: { file: fileName, files: count }, text: `Imported from ${fileName}: ${count} ${count === 1 ? 'file' : 'files'}.` });
     if (plan.leftOut) emit(newId, { kind: 'note', text: leftOutNote(plan.leftOut, plan.leftOutKinds) });
     if (certificateRemoved) emit(newId, { kind: 'note', text: CERTIFICATE_NOTE });
-    // A brief with no app yet is a project still to be built: the plain-project note would say the wrong thing.
-    const plain = !plan.ambivoApp && !plan.briefOnly;
-    if (plain) emit(newId, { kind: 'note', text: PLAIN_NOTE });
-    log(`project ${newId}: imported ${count} files from a zip (${Math.round(bytes / 1024)} KB), ${plan.leftOut} left out${plan.briefOnly ? ', a brief and no app' : plain ? ', no Ambivo app' : ''}`);
+    log(`project ${newId}: imported ${count} files from a zip (${Math.round(bytes / 1024)} KB), ${plan.leftOut} left out${plan.briefOnly ? ', a brief and no app' : ''}`);
     // A plan (docs/PHASES.md) in the zip makes this a project built in phases, as after a first conversation.
     try { await syncPhases(newId, null); } catch (err) { log(`project ${newId}: phases: ${err.message}`); }
     // Saved to storage now, so the import is there after a restart or on another server.
     if (files) await files.save(newId).catch((err) => log(`project ${newId}: saving files: ${err.message}`));
-    return [201, { id: newId, name, files: count, leftOut: plan.leftOut, certificateRemoved, ambivoApp: plan.ambivoApp,
-      ...(plain ? { notice: PLAIN_NOTE } : {}) }];
+    return [201, { id: newId, name, files: count, leftOut: plan.leftOut, certificateRemoved, ambivoApp: plan.ambivoApp }];
   }
 
   // ---- phases -------------------------------------------------------------------------------

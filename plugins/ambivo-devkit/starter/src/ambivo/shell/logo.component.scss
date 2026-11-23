@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
+// No size of its own: the parent sets the host's block-size and the mark
+// scales to it, keeping its aspect ratio.
+:host {
+  display: block;
+  color: var(--mat-sys-primary);
+}
+
+svg,
+img {
+  display: block;
+  block-size: 100%;
+  inline-size: auto;
+}
+
+// A partner image can be any shape; cap very wide marks.
+img {
+  max-inline-size: 200px;
+  object-fit: contain;
+}

@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
+@use 'container' as c;
+@use 'px' as *;
+
+// A query container: the bar's own width decides its narrow layout. The host
+// spans the shell, so in practice that is the window's width.
+:host {
+  display: block;
+  container-type: inline-size;
+}
+
+.toolbar {
+  block-size: var(--am-chrome-toolbar-height);
+}
+
+// Centres the menu button over the mini rail, net of the bar's start inset.
+.toggle-container {
+  inline-size: calc(var(--am-chrome-nav-width-mini) - 2 * var(--am-space-2xs));
+}
+
+// Sizes follow the Figma top app bar: a 25px wordmark and a 22px app name,
+// the name a fixed share of the logo so the two scale together. The group is
+// end-aligned (amClusterAlign), so the trimmed name sits on the logo's bottom
+// edge and the group is exactly the logo's height.
+//
+// The bar centres the group's box, but the box runs from the logo's ascenders
+// to the baseline, so the letters sit low. Lifted so the app name's cap band
+// (9–25 of 25) is what is centred, as Google centres its lockup text.
+.logo-group {
+  --logo-size: #{px(25)};
+  translate: 0 calc(var(--logo-size) * -0.18);
+  flex-shrink: 0;
+  text-decoration: none;
+  color: var(--mat-sys-on-background);
+}
+
+am-logo {
+  block-size: var(--logo-size);
+}
+
+// Nudged down: the letters' weight sits low, so a divider level with the logo
+// reads top-heavy. Visual only; the group keeps the logo's height.
+.divider {
+  inline-size: 1px;
+  block-size: var(--logo-size);
+  translate: 0 px(2);
+  background: var(--mat-sys-outline-variant);
+}
+
+// Trimmed to cap height and baseline, so its box ends on the baseline.
+.app-name {
+  font-size: calc(var(--logo-size) * 0.88);
+  text-box: trim-both cap alphabetic;
+  letter-spacing: var(--mat-sys-title-large-tracking);
+  color: var(--mat-sys-on-surface-variant);
+}
+
+.toolbar-end {
+  flex: 1;
+}
+
+// Phone: a focused search field takes the whole bar; under 460px, so does
+// search mode (open or submitted), whether or not the field has focus.
+.toolbar.mobile:has(am-search-field:focus-within),
+.toolbar.searching {
+  am-search-field {
+    max-inline-size: 100%;
+  }
+
+  & > :not(am-search-field) {
+    display: none;
+  }
+}
+
+// Under 460px of bar the icon on the right stands in for the field until it is
+// tapped (search mode). Wider, the field is always there and the icon is not.
+@include c.container-up(460px) {
+  .search-open {
+    display: none;
+  }
+}
+
+@include c.container-down(460px) {
+  .toolbar:not(.searching) am-search-field {
+    display: none;
+  }
+}

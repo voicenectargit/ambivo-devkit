@@ -43,6 +43,9 @@
   .user { align-self: flex-end; background: var(--primary); color: var(--on-primary); border-bottom-right-radius: 4px; }
   .assistant { background: #fff; border: 1px solid var(--line); border-bottom-left-radius: 4px; box-shadow: 0 1px 2px rgba(29,27,32,.06); }
   .assistant code { font: 12px ui-monospace, monospace; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+  .importBox { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--line, rgba(0,0,0,.12)); border-radius: 8px; background: var(--surface-2); }
+  .importBox ul { margin: 0 0 4px; padding-left: 20px; }
+  .importBox code { font: 12px ui-monospace, monospace; word-break: break-all; }
   .assistant .rec { color: var(--primary); }
   .tip { color: var(--muted); font-size: 13px; line-height: 1.4; margin: 6px 0 0; }
   .tip a { color: var(--primary); }
@@ -412,12 +415,36 @@
   <form class="new">
     <h2 style="margin:0">Import project</h2>
     <p style="margin:0"><small>Bring an app into this Dev Studio. It becomes a new project of yours here.</small></p>
+    <div id="importRules" class="importBox">
+      <strong style="font-size:14px">Start every app in Dev Studio or from the Ambivo starter</strong>
+      <p style="margin:0"><small>An app built freely with Codex, Claude Code or another tool cannot be imported. Start the app in Dev Studio, or start it from the Ambivo Angular starter. There is no way around this.</small></p>
+      <p style="margin:0"><small>Why: every app must follow Ambivo's coding standards and run on Ambivo's servers. Apps built in Dev Studio, with its checks, meet both.</small></p>
+      <p style="margin:0 0 4px"><small>Every app must also look and work like Ambivo's own apps. Custom styling made outside Dev Studio is not accepted.</small></p>
+      <strong style="font-size:14px">Which apps you can import</strong>
+      <ul class="importRules">
+        <li><small>Apps made in Dev Studio.</small></li>
+        <li><small>Apps made on your computer from the Ambivo Angular starter, with the Ambivo dev kit.</small></li>
+        <li><small>React, Vue and every other framework are refused.</small></li>
+        <li><small>An Angular app made without the Ambivo starter is refused too.</small></li>
+        <li><small>Claude Code, Cursor and other tools are fine on your computer. The app must still start from the Ambivo starter.</small></li>
+      </ul>
+      <strong style="font-size:14px">Files the zip must have</strong>
+      <ul class="importFiles">
+        <li><small><code>app/angular.json</code> and <code>app/package.json</code>: the Angular app.</small></li>
+        <li><small><code>app/src/ambivo/</code> with <code>SYNCED_FROM_NX.json</code>: the Ambivo look, from the starter. Leave it as it is.</small></li>
+        <li><small><code>app/src/ambivo-about/</code>: the About page, from the starter. Leave it as it is.</small></li>
+        <li><small><code>app/src/install/app-objects.json</code>: the app's data model. Review needs it. The assistant adds it when it registers the app.</small></li>
+        <li><small><code>brief/</code> and <code>docs/PHASES.md</code>: the brief and the plan. Both are optional.</small></li>
+      </ul>
+      <p style="margin:0"><small>An app at the top of the zip is fine. Dev Studio moves it into <code>app/</code>.</small></p>
+    </div>
     <label>Zip file
       <input name="zip" type="file" accept=".zip,application/zip" required />
     </label>
     <div id="importHelp">
       <strong style="font-size:14px">Bring an app into this Dev Studio</strong>
       <ol class="importSteps" style="margin:4px 0;padding-left:20px">
+        <li><small>Check the app and the zip against the two lists above.</small></li>
         <li><small>Get the app as a .zip file. In a Dev Studio, open the app and press Download. On GitHub, choose Code, then Download ZIP.</small></li>
         <li><small>Here, press Import project and choose that file.</small></li>
         <li id="importLinkStep"><small>Files over 50 MB, up to 500 MB, upload through a private link. The link works for 1 hour.</small></li>
@@ -427,8 +454,9 @@
       <ul class="importNotes" style="margin:0;padding-left:20px">
         <li><small>Dev Studio copies the app's screens, data model and scheduled jobs.</small></li>
         <li><small>Dev Studio leaves out records, chat history and job secrets.</small></li>
+        <li><small>Dev Studio also leaves out node_modules, dist, .env files, Git history and editor settings.</small></li>
         <li><small>Import only zips that you or your team made.</small></li>
-        <li><small>An app in the zip must be Angular, like every app Dev Studio makes. A zip with only a brief is fine.</small></li>
+        <li><small>A zip with only a brief is fine. It imports as a project with no app yet.</small></li>
       </ul>
     </div>
     <label>App name (optional)

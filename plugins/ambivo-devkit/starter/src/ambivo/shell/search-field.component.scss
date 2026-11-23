@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
+:host {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: var(--am-chrome-search-width);
+}
+
+.search-field {
+  cursor: pointer;
+
+  input {
+    all: unset;
+    inline-size: 100%;
+    font: var(--mat-sys-body-large);
+    color: var(--mat-sys-on-surface-variant);
+    letter-spacing: var(--mat-sys-body-large-tracking);
+  }
+
+  // Tonal icon button (Figma: Icon button / Style=Tonal).
+  .submit-btn {
+    background-color: var(--mat-sys-secondary-container);
+    color: var(--mat-sys-on-secondary-container);
+    &.highlighted {
+      background-color: var(--mat-sys-primary-container);
+      color: var(--mat-sys-on-primary-container);
+    }
+  }
+}

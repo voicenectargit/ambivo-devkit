@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
+// =============================================================================
+// App shell (Figma: App shell)
+//
+// A grid: `shell.topbar` across the top, the drawer container below it, and
+// `shell.rail` beside it (desktop) or under it (mobile). Nothing is fixed, so
+// no region has to reserve room for another. Each region is its own component
+// and styles itself; this file only places them and sizes the drawers.
+//
+// One rule, no exceptions: tone, spacing, flow and scrolling are layout atoms
+// in the templates. Stylesheets hold only what atoms do not model — geometry
+// (grid areas and sizes, from the `--am-chrome-*` tokens, so an app or
+// white-label theme resizes the chrome without touching them), type and colour
+// details, and Material internals.
+// =============================================================================
+
+.root-container {
+  position: relative;
+  display: grid;
+  grid-template: 'toolbar toolbar' auto 'body rail' minmax(0, 1fr) / minmax(0, 1fr) auto;
+  block-size: 100%;
+  // The app root's query container: its width is the window's, so the shell
+  // and any atom with no nearer container answer to it (the old "viewport"
+  // case). Here rather than on the host, which is an inline element. Inline-size
+  // containment makes this the containing block for fixed descendants (the
+  // phone nav drawer); it covers the window, so their position is unchanged.
+  container-type: inline-size;
+
+  // The page surface's corner (Figma: shell.page, radius/md). Pages read it
+  // for their own surface (records-search, the widget editors, …).
+  --layout-container-shape: var(--am-radius-md);
+
+  // How much of the container the nav occupies RIGHT NOW. Zero unless it is a
+  // side drawer that is open — on mobile it is an over-drawer and covers the
+  // content rather than displacing it. The classes come from the template,
+  // because whether the nav is open is component state, not something CSS can
+  // ask about. Read by the expanded extension drawer, which has to subtract it.
+  --am-nav-inset: 0px;
+
+  &.nav-side {
+    --am-nav-inset: var(--am-chrome-nav-width);
+  }
+
+  &.nav-side.nav-mini {
+    --am-nav-inset: var(--am-chrome-nav-width-mini);
+  }
+}
+
+.progress {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: var(--am-z-toolbar);
+}
+
+am-top-app-bar {
+  grid-area: toolbar;
+}
+
+am-right-rail {
+  grid-area: rail;
+}
+
+.container {
+  grid-area: body;
+  background-color: inherit;
+}
+
+.content {
+  background-color: inherit;
+}
+
+// =============================================================================
+// Nav drawer (left sidenav)
+// =============================================================================
+
+.sidenav-drawer {
+  inline-size: var(--am-chrome-nav-width);
+  border-radius: 0;
+  background-color: inherit;
+
+  &.minified {
+    inline-size: fit-content;
+  }
+}
+
+// =============================================================================
+// Extension drawer (right sidenav)
+// =============================================================================
+
+.ext-sidenav {
+  border-radius: 0;
+  background-color: inherit;
+  overflow: hidden !important;
+  // The width a panel opens at. A drag writes an inline width that overrides it,
+  // and `FixResizableDrawerDirective` puts that inline width back when the drawer
+  // collapses out of expanded mode — so this is the floor, not a fight.
+  inline-size: var(--am-chrome-drawer-width);
+
+  :host::ng-deep & > .mat-drawer-inner-container {
+    display: flex;
+    overflow: hidden;
+  }
+
+  // Expanded: the page behind is hidden (its wrapper goes
+  // `visibility: hidden`), so the drawer has to fill the space it left.
+  //
+  // No `!important`. `FixResizableDrawerDirective` removes the inline width on
+  // the way in and puts it back on the way out, so there is nothing to shout
+  // over — and shouting is what left the drawer stuck wide, since an overridden
+  // inline width is still there when the class goes away.
+  &.full-width {
+    // ⚠ MINUS THE NAV. "Full width" means the whole CONTENT area — the commit
+    // that added expansion says it "preserves left navigation" — and this is an
+    // end drawer inside the same container as the nav, so at a flat 100% it lies
+    // across the top of it.
+    inline-size: calc(100% - var(--am-nav-inset));
+    max-inline-size: calc(100% - var(--am-nav-inset));
+  }
+}
+
+// =============================================================================
+// Mobile: the rail becomes a bottom bar, drawers go full width
+// =============================================================================
+
+.root-container.mobile {
+  grid-template: 'toolbar' auto 'body' minmax(0, 1fr) 'rail' auto / minmax(0, 1fr);
+  // Square page corners on a phone.
+  --layout-container-shape: 0px;
+
+  .sidenav-drawer {
+    inline-size: min(100%, var(--am-chrome-drawer-width));
+  }
+
+  .ext-sidenav {
+    inline-size: 100% !important;
+    max-inline-size: 100% !important;
+    transition: none !important;
+  }
+}

@@ -1,83 +1,116 @@
 // Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
-import { BreakpointObserver } from '@angular/cdk/layout';
-import { ChangeDetectionStrategy, Component, inject, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { MatButtonModule } from '@angular/material/button';
-import { MatIconModule } from '@angular/material/icon';
-import { MatListModule } from '@angular/material/list';
-import { MatSidenav, MatSidenavModule } from '@angular/material/sidenav';
-import { MatToolbarModule } from '@angular/material/toolbar';
-import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
-import { map } from 'rxjs';
-import { APP_CONFIG } from '../core/config/app-config';
-import { AuthService } from '../core/auth/auth.service';
-import { NAV_ITEMS } from './nav';
+import { MatProgressBar } from '@angular/material/progress-bar';
+import { MatSidenav, MatSidenavContainer, MatSidenavContent } from '@angular/material/sidenav';
+import {
+  NavigationCancel,
+  NavigationEnd,
+  NavigationError,
+  NavigationStart,
+  Router,
+  RouterOutlet,
+} from '@angular/router';
+import { filter, map } from 'rxjs';
+import { ContainerDirective, InsetDirective, ScrollDirective, SurfaceDirective } from '@am/crm/ui/layout';
+import { LayoutService } from './layout.service';
+import { NavComponent } from './nav.component';
+import { TopAppBarComponent } from './top-app-bar.component';
 
 /**
- * The frame of a multi-screen app: a top bar with the app name and Sign out, and a left menu
- * (NAV_ITEMS in ./nav.ts). On a wide screen the menu stays open beside the page; on a phone it is
- * hidden behind the menu button and closes after a tap.
+ * The frame of a multi-screen app, the same as Ambivo's own apps (Figma: CRM file, page Shell;
+ * nx libs/crm2/ui/src/lib/shell): a top bar with the Ambivo logo, the app's name, an optional
+ * search box and the account button; the left menu from NAV_ITEMS (./nav.ts); and each page on a
+ * rounded panel. Under 1000px the menu opens over the page from the menu button.
  *
- * Not used by default: a one-screen app does not need it. To use it, make it the parent of the
- * signed-in routes in app.routes.ts (see the ambivo-angular-app skill, "Left navigation").
+ * Stylesheets come from nx (src/ambivo/shell, synced; never edit them). Not used by default: a
+ * one-screen app does not need it. To use it, make it the parent of the signed-in routes in
+ * app.routes.ts (see the ambivo-angular-app skill, "App shell and left menu").
  */
 @Component({
   selector: 'app-shell',
-  imports: [MatButtonModule, MatIconModule, MatListModule, MatSidenavModule, MatToolbarModule, RouterLink, RouterLinkActive, RouterOutlet],
-  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [
+    RouterOutlet,
+    MatProgressBar,
+    MatSidenavContainer,
+    MatSidenav,
+    MatSidenavContent,
+    ContainerDirective,
+    InsetDirective,
+    ScrollDirective,
+    SurfaceDirective,
+    TopAppBarComponent,
+    NavComponent,
+  ],
   template: `
-    <mat-toolbar class="bar">
-      @if (narrow()) {
-        <button mat-icon-button type="button" (click)="menu.toggle()" i18n-aria-label aria-label="Menu">
-          <mat-icon>menu</mat-icon>
-        </button>
+    <div
+      class="root-container"
+      amSurfaceRadius="none"
+      [amSurface]="layout.isSm() ? 'surface' : 'container'"
+      [amInsetBlock]="layout.isSm() ? '' : 'none xs'"
+      [class.mobile]="layout.isSm()"
+      [class.nav-side]="!layout.isSm() && layout.sidenavOpened()"
+      [class.nav-mini]="layout.sidenavMinified()"
+    >
+      @if (navigating()) {
+        <mat-progress-bar mode="indeterminate" class="progress" />
       }
-      <span class="title">{{ config.appName }}</span>
-      <button mat-button type="button" (click)="auth.signOut()" i18n>Sign out</button>
-    </mat-toolbar>
-    <mat-sidenav-container class="body">
-      <mat-sidenav #menu [mode]="narrow() ? 'over' : 'side'" [opened]="!narrow()" class="menu">
-        <mat-nav-list>
-          @for (item of items; track item.path) {
-            <a
-              mat-list-item
-              [routerLink]="item.path"
-              routerLinkActive
-              #active="routerLinkActive"
-              [routerLinkActiveOptions]="{ exact: item.exact ?? false }"
-              [activated]="active.isActive"
-              (click)="closeOnPhone()"
-            >
-              <mat-icon matListItemIcon>{{ item.icon }}</mat-icon>
-              <span matListItemTitle>{{ item.label }}</span>
-            </a>
-          }
-        </mat-nav-list>
-      </mat-sidenav>
-      <mat-sidenav-content>
-        <router-outlet />
-      </mat-sidenav-content>
-    </mat-sidenav-container>
+
+      <am-top-app-bar />
+
+      <mat-sidenav-container autosize class="container">
+        <mat-sidenav
+          class="sidenav-drawer"
+          [disableClose]="!layout.isSm()"
+          [mode]="layout.isSm() ? 'over' : 'side'"
+          [class.minified]="layout.sidenavMinified()"
+          [opened]="layout.sidenavOpened()"
+          [fixedInViewport]="layout.isSm()"
+          (openedChange)="layout.setOpened($event)"
+        >
+          <am-nav />
+        </mat-sidenav>
+
+        <mat-sidenav-content class="content">
+          <div
+            class="page"
+            amContainer
+            amScroll="both"
+            amScrollLabel="Page"
+            i18n-amScrollLabel
+            amSurface="surface"
+            [class.page-panel]="!layout.isSm()"
+          >
+            <router-outlet />
+          </div>
+        </mat-sidenav-content>
+      </mat-sidenav-container>
+    </div>
   `,
+  styleUrl: '../../ambivo/shell/app-layout.component.scss',
   styles: `
-    :host { display: flex; flex-direction: column; height: 100%; }
-    .title { flex: 1; }
-    .body { flex: 1; min-height: 0; }
-    .menu { width: 248px; }
+    :host { display: block; block-size: 100%; }
+    /* Each page sits on a rounded panel (Figma: shell.page, radius md). In nx every page draws its
+       own; here the shell does it once, so a page only lays out its content. */
+    .page { block-size: 100%; }
+    .page-panel { border-radius: var(--layout-container-shape); margin-inline-end: var(--am-space-xs); }
   `,
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AppShellComponent {
-  protected config = inject(APP_CONFIG);
-  protected auth = inject(AuthService);
-  protected items = NAV_ITEMS;
-  protected sidenav = viewChild.required<MatSidenav>('menu');
-  /** A phone held in one hand, or a narrow window. */
-  protected narrow = toSignal(
-    inject(BreakpointObserver).observe('(max-width: 840px)').pipe(map((s) => s.matches)),
+  protected layout = inject(LayoutService);
+  /** The thin bar at the top while a lazy page loads. */
+  protected navigating = toSignal(
+    inject(Router).events.pipe(
+      filter(
+        (e) =>
+          e instanceof NavigationStart ||
+          e instanceof NavigationEnd ||
+          e instanceof NavigationCancel ||
+          e instanceof NavigationError,
+      ),
+      map((e) => e instanceof NavigationStart),
+    ),
     { initialValue: false },
   );
-
-  protected closeOnPhone(): void {
-    if (this.narrow()) void this.sidenav().close();
-  }
 }
