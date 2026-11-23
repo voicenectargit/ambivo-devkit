@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
+@use '@angular/material' as mat;
+
+:host {
+  display: block;
+  block-size: 100%;
+}
+
+.nav {
+  block-size: 100%;
+}
+
+.nav-scroll {
+  flex: 1;
+
+  &.minified {
+    inline-size: var(--am-chrome-nav-width-mini);
+  }
+}
+
+.divider {
+  inline-size: 100%;
+}
+
+.active {
+  @include mat.icon-button-overrides(
+    (
+      icon-color: var(--mat-sys-primary),
+    )
+  );
+}
+
+/* Tenant-disabled entries in the mini rail: visible but inert. */
+.nav-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}

@@ -1,6 +1,6 @@
 {
   "nx_ref": "origin/dev",
-  "nx_commit": "496f53327",
+  "nx_commit": "6f9eed6fa",
   "note": "Copied by tools/sync_from_nx.py. Do not edit; re-run the script.",
   "files": {
     "app-styles.scss": "a1259d68489de45a",
@@ -85,6 +85,13 @@
     "scss/utils/_inert.scss": "98bc7707bc4b548c",
     "scss/utils/_rich-text.scss": "3f210be3e61986d5",
     "scss/utils/_utils.scss": "138e08b84af65055",
+    "shell/app-layout.component.scss": "1cc63d7e494ce241",
+    "shell/logo.component.html": "de572d705cb7b22a",
+    "shell/logo.component.scss": "1a5d0c1fc47b385e",
+    "shell/nav-item.component.scss": "735af7dd0693c6f1",
+    "shell/nav.component.scss": "ebb44bce690c1a8c",
+    "shell/search-field.component.scss": "4251112b2bc362b1",
+    "shell/top-app-bar.component.scss": "d3e383d4636433d0",
     "theme/apply-font.ts": "6e3f680311a394dc",
     "theme/apply-theme-color.ts": "627d6a2b1c962bcd",
     "types/index.ts": "157a40ac2d350807",

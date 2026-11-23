@@ -54,6 +54,14 @@ const MB = (n) => `${Math.round(n / (1 << 20))} MB`;
 export const NOT_ANGULAR = 'This zip has no Angular app in it. Dev Studio builds and runs Angular apps only. ' +
   'Import a zip from Download in Dev Studio, or a GitHub zip of an Ambivo dev kit app.';
 
+/** The refusal for an Angular app not made from the Ambivo starter (no app/src/ambivo/SYNCED_FROM_NX.json). Dev Studio could
+ *  neither review nor install it, so it is refused here, before a project is made. */
+export const NOT_STARTER = 'This app was not made from the Ambivo starter. Dev Studio can review and install only apps made from it. ' +
+  'Start a new app in Dev Studio, or build the app from the Ambivo starter on your computer.';
+
+/** The file every app made from the starter has, since the starter's first version. */
+export const STARTER_MARKER = 'app/src/ambivo/SYNCED_FROM_NX.json';
+
 /** The refusal for a zip with a brief and no app, when no brief file in it can be read. */
 export const NO_BRIEF = 'This zip has no app, and its brief folder has no file Dev Studio can read. ' +
   'Import a zip with an app, or start a new app with the brief.';
@@ -274,8 +282,11 @@ export async function planImport(input, limits = IMPORT_LIMITS) {
   const briefOrNote = (p) => p.startsWith('brief/') || /^[^/]+\.(md|txt)$/i.test(p);
   const briefOnly = out.some((e) => e.path.startsWith('brief/')) && out.every((e) => briefOrNote(e.path));
   if (!briefOnly && !at('app/angular.json')) throw new ImportError(NOT_ANGULAR, 422);
-  // An Ambivo app has its objects file (src/install/app-objects.json, in app/ or anywhere). Without it the
-  // zip is still imported, as a plain project that Dev Studio cannot review or install.
+  // An Angular app from anywhere else (Claude Code, Cursor, a template) could never be reviewed or installed:
+  // refused here, so nobody finds that out at review time.
+  if (!briefOnly && !at(STARTER_MARKER)) throw new ImportError(NOT_STARTER, 422);
+  // Whether the app has its objects file yet (src/install/app-objects.json). Review asks for it; the
+  // assistant adds it when it registers the app.
   const ambivoApp = out.some((e) => e.path === 'src/install/app-objects.json' || e.path.endsWith('/src/install/app-objects.json'));
   return { entries: out, leftOut, leftOutKinds: [...leftOutKinds], top, ambivoApp, briefOnly };
 }

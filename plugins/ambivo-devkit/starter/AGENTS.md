@@ -8,7 +8,7 @@ Without the plugin:
   https://apidocs.ambivo.com/openapi/<spec id> (YAML). Spec ids: https://apidocs.ambivo.com/api/specs
 - Where a step runs `ambivo-check.mjs`, run `npm run ambivo:check`.
 - To look at a screen, run `npm run ambivo:screenshot -- /route` (needs Chrome or Chromium).
-- Specs as of ambivo-api-docs d0a1e27.
+- Specs as of ambivo-api-docs 8c2a7b9.
 
 ---
 
@@ -447,13 +447,21 @@ if (typeof ngDevMode !== 'undefined' && ngDevMode) {
 
 A production build leaves this code out. Never store the token anywhere else.
 
-### Left navigation (apps with several screens)
+### App shell and left menu (apps with several screens)
 
-An app with more than two or three top-level screens gets a left menu. The starter has one ready,
-outside the synced folder: `src/app/shell/app-shell.component.ts` (Angular Material `mat-sidenav` with a
-`mat-nav-list`, the top bar with the app name and Sign out) and `src/app/shell/nav.ts` (the menu items).
-On a wide screen the menu stays open beside the page; on a phone it opens from the menu button and
-closes after a tap. It is not used until you wire it in:
+An app with more than two or three top-level screens uses the starter's app shell. It is the same
+frame as Ambivo's own apps (crm2's app shell in Figma and in nx), so the app looks like part of Ambivo:
+
+- a top bar with the Ambivo logo, the app's name, an optional search box and the account button
+  (the person's initials, with Sign out);
+- the left menu from `src/app/shell/nav.ts`, with small headings over groups of entries;
+- each page on a rounded panel beside the menu.
+
+On a wide screen the menu stays beside the page and the menu button folds it to an icon rail. Under
+1000px it opens over the page from the menu button and closes after a tap. The shell's stylesheets
+and the logo are synced from nx into `src/ambivo/shell/`; the components in `src/app/shell/` use
+them. Do not restyle the shell, add a second top bar, or build your own menu. It is not used until
+you wire it in:
 
 1. Make the shell the parent of every signed-in page in `src/app/app.routes.ts`, still ABOVE the sign-in
    layout route:
@@ -471,13 +479,20 @@ closes after a tap. It is not used until you wire it in:
    ```
 
 2. Add one `NAV_ITEMS` entry per top-level screen, in the order people use them: `path`, a
-   `$localize`-tagged `label`, a Material Symbols `icon`, and `exact: true` for `/`. `ABOUT_NAV_ITEM`
-   stays the last entry.
-3. Remove the `mat-toolbar` from `home.page.ts`: the shell has the top bar now.
+   `$localize`-tagged `label`, a Material Symbols `icon`, and `exact: true` for `/`. When the
+   screens fall into two or more groups (for example the work, and the admin screens), put a
+   ``{ heading: $localize`Admin` }`` entry above each group. `ABOUT_NAV_ITEM` stays the last entry.
+3. If people look things up in one main list, set `SHELL_SEARCH` in `nav.ts` to that list's path
+   and a placeholder ("Search projects"). Enter opens the list with the text as `?q=`; the list page
+   reads `q` from the route and filters by it. Leave it `null` when there is no such list.
+4. Remove the `mat-toolbar` from `home.page.ts`: the shell has the top bar and Sign out now.
 
-Detail pages (`projects/:id`) are child routes without a menu entry. Keep the menu to one level;
-group with headings in `nav.ts` only when it passes about 10 entries. Do not build a second menu
-component, and do not put the menu in `src/ambivo/`.
+A page inside the shell does not draw its own panel, background or top bar: the shell puts it on
+the rounded panel. Start the page with its title, a one-line description under it, and its main
+action at the right of the title row.
+
+Detail pages (`projects/:id`) are child routes without a menu entry. Keep the menu to one level.
+Do not build a second menu component, and do not put the menu in `src/ambivo/`.
 
 ### Dialogs
 
@@ -1365,7 +1380,7 @@ flows before the build. Ask in phase 0, for example:
 
 What it builds:
 
-- The app shell with the left menu (the `ambivo-angular-app` skill, "Left navigation") and every screen
+- The app shell with the left menu (the `ambivo-angular-app` skill, "App shell and left menu") and every screen
   of the brief, with the real routes, forms and fields from `docs/DATA_MODEL.md`.
 - Sample data held in the app: each feature's `<feature>.api.ts` service returns fixed records with
   `of(...)` from a `<feature>.sample.ts` file. No API calls, no custom objects installed.

@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
+:host {
+  display: block;
+}
+
+.nav-item {
+  block-size: var(--am-chrome-nav-item-height);
+  border-radius: var(--am-radius-full);
+  color: var(--mat-sys-on-surface-variant);
+  text-decoration: none;
+
+  &:hover {
+    background-color: color-mix(
+      in srgb,
+      var(--mat-sys-on-surface) calc(var(--mat-sys-hover-state-layer-opacity) * 100%),
+      transparent
+    );
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--mat-sys-primary);
+    outline-offset: -2px;
+  }
+
+  &.active {
+    background-color: var(--mat-sys-secondary-container);
+    color: var(--mat-sys-on-secondary-container);
+  }
+}
+
+.label {
+  font: var(--mat-sys-label-large);
+  letter-spacing: var(--mat-sys-label-large-tracking);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Tenant-disabled entries: visible but inert (menu customization). */
+.nav-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* Marker beside a nav label — 'PRO' on an entitlement-locked feature, or any
+   badge a contribution sets itself. The entry stays visible and clickable: the
+   badge signals that following it leads to an upgrade prompt, not to nothing. */
+.nav-badge {
+  // Pushes the badge to the end of the row.
+  margin-inline-start: auto;
+  border-radius: var(--mat-sys-corner-extra-small);
+  font: var(--mat-sys-label-small);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--color-fg-on-primary, #fff);
+  background-color: var(--color-primary);
+}

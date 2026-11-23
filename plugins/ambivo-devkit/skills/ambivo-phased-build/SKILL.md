@@ -93,7 +93,7 @@ flows before the build. Ask in phase 0, for example:
 
 What it builds:
 
-- The app shell with the left menu (the `ambivo-angular-app` skill, "Left navigation") and every screen
+- The app shell with the left menu (the `ambivo-angular-app` skill, "App shell and left menu") and every screen
   of the brief, with the real routes, forms and fields from `docs/DATA_MODEL.md`.
 - Sample data held in the app: each feature's `<feature>.api.ts` service returns fixed records with
   `of(...)` from a `<feature>.sample.ts` file. No API calls, no custom objects installed.
