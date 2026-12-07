@@ -122,7 +122,10 @@ node ${CLAUDE_PLUGIN_ROOT}/scripts/ambivo-check.mjs .
 Both must pass. Then tell the user how to run it (`npm start`) and that `/ambivo-bundle` packages it.
 Before the app is installed in a client's company, it needs Ambivo's review: submit it with the `submit_app`
 tool (ask the user for the app name, who made it and the support email the first time), or Dev Studio's
-Review button. Any problem the automated review finds rejects the version, and the developer gets each problem
+Review button. Both first run the review's fixed checks here, and a problem they find stops the submit
+(`REVIEW_CHECKS_FAILED`, with the list): fix it and submit again, the version is not used up. An app from an
+older starter can fail the package check: `node <plugin>/scripts/ambivo-starter-sync.mjs .` brings its packages
+up to the starter. Any problem the automated review finds rejects the version, and the developer gets each problem
 by email; `review_status` lists them too. A version that passes every check goes to Ambivo staff, who approve or
 reject it with a comment. `review_status` shows each step with its time; an approved version's certificate is
 written into the app, then run `npx ng build` again so the About page shows it. `withdraw_app` takes a version

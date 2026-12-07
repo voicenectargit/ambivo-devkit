@@ -19,6 +19,9 @@
 //                     (EXPORT_EXCLUDES: .env files, .git, .claude, node_modules, build output, zips), editor
 //                     files, and an assistant's settings (.claude*, .codex, .mcp.json), because a zip from
 //                     someone else could steer the assistant here. Compared without case.
+//                     An app made elsewhere (no Ambivo starter) goes into original/, as the reference the
+//                     assistant rebuilds the app from, with the starter, in app/. AI instruction files in it
+//                     (AGENTS.md, CLAUDE.md, .cursor*) are left out. A zip with no web app in it is refused.
 //   importTar(...)    unpacks one file at a time with the async zlib (off the event loop), checks its size
 //                     and CRC-32, and yields a plain tar (regular files only) for the driver to unpack in
 //                     /work. Only one file is in memory at a time, besides the zip itself.
@@ -50,14 +53,17 @@ export const MAX_RATIO = 100;                  // unpacked / packed, for files o
 const RATIO_FROM = 1 << 20;
 const MB = (n) => `${Math.round(n / (1 << 20))} MB`;
 
-/** The refusal for a zip with no Angular app (no app/angular.json once the app is placed) and no brief-only project. */
-export const NOT_ANGULAR = 'This zip has no Angular app in it. Dev Studio builds and runs Angular apps only. ' +
-  'Import a zip from Download in Dev Studio, or a GitHub zip of an Ambivo dev kit app.';
+/** The refusal for a zip with no web app in it (no package.json or index.html), no Dev Studio app and no brief-only project. */
+export const NOT_WEB_APP = 'This zip has no web app in it. Import a web app made with React, Vue, Angular or another web framework, ' +
+  'or a zip from Download in Dev Studio.';
 
-/** The refusal for an Angular app not made from the Ambivo starter (no app/src/ambivo/SYNCED_FROM_NX.json). Dev Studio could
- *  neither review nor install it, so it is refused here, before a project is made. */
-export const NOT_STARTER = 'This app was not made from the Ambivo starter. Dev Studio can review and install only apps made from it. ' +
-  'Start a new app in Dev Studio, or build the app from the Ambivo starter on your computer.';
+/** The refusal for a zip whose app/ folder was not made from the Ambivo starter, beside an original/ folder. Only Dev Studio makes
+ *  that layout, and there app/ is always made from the starter. */
+export const NOT_STARTER = 'The app folder in this zip was not made from the Ambivo starter. ' +
+  'Remove the app folder and import the zip again. Dev Studio rebuilds the app from the original.';
+
+/** Where an app made elsewhere goes. It is read, never built or run: the app itself is rebuilt from the starter in app/. */
+export const ORIGINAL_DIR = 'original';
 
 /** The file every app made from the starter has, since the starter's first version. */
 export const STARTER_MARKER = 'app/src/ambivo/SYNCED_FROM_NX.json';
@@ -175,6 +181,10 @@ const KINDS = [
   ['editor files', (parts) => parts.some((x) => ['.idea', '.vscode', '.ds_store', '__macosx'].includes(x))],
   ['zip files', (parts) => parts[parts.length - 1].endsWith('.zip')],
 ];
+// Files an AI assistant reads as instructions. Inside original/ they are left out: the original is read as data,
+// and its instructions could steer the assistant here. The app's own AGENTS.md (from the starter) is kept.
+const INSTRUCTION_FILES = ['agents.md', 'claude.md', 'gemini.md', '.cursorrules', '.windsurfrules', 'copilot-instructions.md', '.clinerules'];
+const isInstructionFile = (parts) => INSTRUCTION_FILES.includes(parts[parts.length - 1]) || parts.some((x) => x.startsWith('.cursor') || x.startsWith('.windsurf') || x === '.clinerules');
 /** The kind of file left out, or null to keep it. */
 export function leftOutKind(path) {
   const parts = path.toLowerCase().split('/');
@@ -190,7 +200,9 @@ const isEmptyCertificate = (buf) => { try { return JSON.parse(buf.toString('utf8
 
 /**
  * Check the zip and choose its files, without unpacking anything.
- * Returns { entries, leftOut, leftOutKinds, top, ambivoApp, briefOnly }: entries are { path, method, crc, csize, size, start, exec }
+ * Returns { entries, leftOut, leftOutKinds, top, ambivoApp, briefOnly, port, hasOriginal }: port is true for an app made elsewhere,
+ * put in original/ and not rebuilt yet; hasOriginal is true whenever original/ comes in (a port, or a Download of one).
+ * entries are { path, method, crc, csize, size, start, exec }
  * in zip order, with paths inside the project; top is the one folder the zip was in, or null.
  */
 export async function planImport(input, limits = IMPORT_LIMITS) {
@@ -244,7 +256,7 @@ export async function planImport(input, limits = IMPORT_LIMITS) {
   if (firsts.size === 1 && kept.every((f) => f.path.includes('/'))) {
     const t = [...firsts][0];
     const has = (rel) => kept.some((f) => f.path === `${t}/${rel}`);
-    if (!leftOutKind(t) && (has('app/package.json') || (t !== 'app' && (has('package.json') || kept.some((f) => f.path.startsWith(`${t}/app/`) || f.path.startsWith(`${t}/brief/`)))))) {
+    if (!leftOutKind(t) && (has('app/package.json') || (t !== 'app' && (has('package.json') || has('index.html') || kept.some((f) => f.path.startsWith(`${t}/app/`) || f.path.startsWith(`${t}/brief/`)))))) {
       top = t;
       kept = kept.filter((f) => f.path.startsWith(`${t}/`)).map((f) => ({ ...f, path: f.path.slice(t.length + 1) }));
     }
@@ -271,24 +283,48 @@ export async function planImport(input, limits = IMPORT_LIMITS) {
   }
   if (!out.length) throw new ImportError('This zip has no project files in it. Choose the zip you downloaded from Dev Studio.');
   // Where the app is. Dev Studio's Download zips /work, so its app is in app/. Push to GitHub sends /work/app's
-  // files, so a GitHub "Download ZIP" (and a dev kit app made on a computer) has the app at the top: it goes into
-  // app/, where Preview, Share and the review look. A zip with both keeps the layout it has.
+  // files, so a GitHub "Download ZIP" of a Dev Studio app (and a dev kit app made on a computer) has the app at
+  // the top: it goes into app/, where Preview, Share and the review look. Only an app made from the starter goes there.
   const at = (p) => out.some((e) => e.path === p);
-  if (!at('app/package.json') && (at('package.json') || at('angular.json'))) out = out.map((e) => ({ ...e, path: `app/${e.path}` }));
-  // Dev Studio builds and runs Angular only (Preview is ng serve, Share is ng build). Anything else is refused
-  // here, before a project is made, instead of failing later at Preview. A Download zip of a project that has a
-  // brief and no app yet is kept: it imports as a project with no app, like the one it came from.
-  // Only the brief and notes beside it: a Python or Vue project with a brief/ folder is still refused.
+  const TOP_MARKER = STARTER_MARKER.slice('app/'.length);
+  if (!at('app/package.json') && at('package.json') && at(TOP_MARKER)) out = out.map((e) => ({ ...e, path: `app/${e.path}` }));
+  // A Download zip of a project that has a brief and no app yet is kept: it imports as a project with no app.
+  // Only the brief and notes beside it.
   const briefOrNote = (p) => p.startsWith('brief/') || /^[^/]+\.(md|txt)$/i.test(p);
   const briefOnly = out.some((e) => e.path.startsWith('brief/')) && out.every((e) => briefOrNote(e.path));
-  if (!briefOnly && !at('app/angular.json')) throw new ImportError(NOT_ANGULAR, 422);
-  // An Angular app from anywhere else (Claude Code, Cursor, a template) could never be reviewed or installed:
-  // refused here, so nobody finds that out at review time.
-  if (!briefOnly && !at(STARTER_MARKER)) throw new ImportError(NOT_STARTER, 422);
+  const inOriginal = (p) => p.startsWith(`${ORIGINAL_DIR}/`);
+  const starterApp = at('app/angular.json') && at(STARTER_MARKER);
+  let port = false;
+  if (!briefOnly && !starterApp) {
+    // Every Ambivo app is made from the starter, with no exception. An app made anywhere else (React, Vue, an
+    // Angular app without the starter, a Lovable or Bolt export) comes in as the original: its files go into
+    // original/, and the assistant rebuilds the app from the starter in app/, in phases. Nothing in original/
+    // is built, served, reviewed or installed.
+    const hasOriginal = out.some((e) => inOriginal(e.path));
+    if (hasOriginal && out.some((e) => e.path.startsWith('app/'))) throw new ImportError(NOT_STARTER, 422);
+    // A Download zip of a project that is being ported already has original/: it keeps its layout.
+    if (!hasOriginal) out = out.map((e) => (e.path.startsWith('brief/') ? e : { ...e, path: `${ORIGINAL_DIR}/${e.path}` }));
+    const web = (p) => inOriginal(p) && /(^|\/)(package\.json|index\.html)$/i.test(p);
+    if (!out.some((e) => web(e.path))) throw new ImportError(NOT_WEB_APP, 422);
+    port = true;
+  }
+  // The original, in any zip (a port, or a Download of one): its assistant instructions are left out, every time.
+  const kept2 = [];
+  for (const e of out) {
+    if (inOriginal(e.path)) {
+      const problem = nameProblem(e.path);
+      if (problem) throw new ImportError(`This zip ${problem}: ${shown(e.path)}. Rename it, then zip the project again.`);
+      if (isInstructionFile(e.path.toLowerCase().split('/'))) { leftOut++; leftOutKinds.add('assistant instructions'); continue; }
+    }
+    kept2.push(e);
+  }
+  out = kept2;
+  // The project rebuilds an app made elsewhere: the original's rules go to the assistant in every phase.
+  const hasOriginal = out.some((e) => inOriginal(e.path));
   // Whether the app has its objects file yet (src/install/app-objects.json). Review asks for it; the
   // assistant adds it when it registers the app.
-  const ambivoApp = out.some((e) => e.path === 'src/install/app-objects.json' || e.path.endsWith('/src/install/app-objects.json'));
-  return { entries: out, leftOut, leftOutKinds: [...leftOutKinds], top, ambivoApp, briefOnly };
+  const ambivoApp = !port && out.some((e) => e.path === 'src/install/app-objects.json' || e.path.endsWith('/src/install/app-objects.json'));
+  return { entries: out, leftOut, leftOutKinds: [...leftOutKinds], top, ambivoApp, briefOnly, port, hasOriginal };
 }
 
 /** One file's bytes, unpacked off the event loop, size and CRC-32 checked. */
@@ -343,7 +379,7 @@ export async function importFiles(input, limits = IMPORT_LIMITS) {
     certificateRemoved ||= r.certificateRemoved;
     files.push({ path: e.path, content: Buffer.from(r.content), mode: isCertificate(e.path) ? '100644' : e.exec ? '100755' : '100644' });
   }
-  return { files, leftOut: plan.leftOut, leftOutKinds: plan.leftOutKinds, certificateRemoved, top: plan.top, ambivoApp: plan.ambivoApp };
+  return { files, leftOut: plan.leftOut, leftOutKinds: plan.leftOutKinds, certificateRemoved, top: plan.top, ambivoApp: plan.ambivoApp, port: plan.port };
 }
 
 // ---- a plain tar of regular files, for the driver to unpack in /work ----

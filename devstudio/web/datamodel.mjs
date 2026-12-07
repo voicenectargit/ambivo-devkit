@@ -142,3 +142,17 @@ export function dataModelView(objectsText, docText) {
   }
   return { source: 'none' };
 }
+
+/**
+ * A small count of the app's custom objects for its card: how many objects, and their fields in all.
+ * Reads app-objects.json text. Returns null when the file is missing or cannot be read, so the card
+ * shows no count rather than a wrong one.
+ */
+export function objectsSummaryFromText(objectsText) {
+  if (objectsText === null || objectsText === undefined) return null;
+  try {
+    const objects = modelFromObjects(objectsText);
+    return { objects: objects.length, fields: objects.reduce((n, o) => n + o.fields.length, 0) };
+  }
+  catch { return null; }
+}

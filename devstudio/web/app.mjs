@@ -25,11 +25,11 @@ import { createImportLinks, fileReader, diskFree, LinkError, SWEEP_EVERY_MS } fr
  * free disk space Dev Studio keeps for everyone else. New apps made here are not limited by this.
  */
 export const IMPORT_QUOTA = { projects: 50, bytes: 5 * 1024 ** 3, reserveBytes: 2 * 1024 ** 3 };
-import { dataModelView, OBJECTS_FILE, MODEL_DOC } from './datamodel.mjs';
+import { dataModelView, objectsSummaryFromText, OBJECTS_FILE, MODEL_DOC } from './datamodel.mjs';
 import { createAccess, parseNames, names } from './access.mjs';
 import { createPartnerSource } from './partnersource.mjs';
 import { createApply } from './apply.mjs';
-import { parsePhases, PhasesError, newPhases, mergePhases, findPhase, cannotStart, phasesView, openingPrompt, phase0Prompt,
+import { parsePhases, PhasesError, newPhases, mergePhases, importedPhases, findPhase, cannotStart, phasesView, openingPrompt, phase0Prompt, portPhase0Prompt,
   PHASE0, PHASES_FILE, PHASE_DOCS, PHASE_ID, handoffFile } from './phases.mjs';
 import { startSignIn, finishSignIn, signOut as ambivoSignOut, DEFAULT_API as AMBIVO_DEFAULT_API } from './ambivo-signin.mjs';
 import { createDeploy } from './deploy.mjs';
@@ -267,6 +267,35 @@ async function readAll(stream, max) {
 }
 
 /** Sign-in tries allowed per GitHub user in the window below. */
+/** The framework an imported app was made with, from its package.json, or ''. Never throws. */
+export function frameworkOf(content) {
+  let pkg;
+  try { pkg = JSON.parse(Buffer.from(content).toString('utf8')); } catch { return ''; }
+  const deps = { ...(pkg?.dependencies || {}), ...(pkg?.devDependencies || {}) };
+  for (const [dep, name] of [['next', 'Next.js'], ['nuxt', 'Nuxt'], ['@angular/core', 'Angular'], ['react', 'React'], ['vue', 'Vue'], ['svelte', 'Svelte'], ['solid-js', 'Solid']]) {
+    if (Object.hasOwn(deps, dep)) return name;
+  }
+  return '';
+}
+
+/** The note after importing an app made elsewhere. */
+export function portNote(framework) {
+  return `This app was made ${framework ? `with ${framework}` : 'outside Ambivo'}. Every Ambivo app is made from the Ambivo starter, so Dev Studio rebuilds it from the starter, in phases. ` +
+    'The original is in the folder original. The assistant reads it, and never runs it. Send a message to start phase 0, for example: Port this app.';
+}
+
+/** The note after an import's starter sync (plugins/ambivo-devkit/scripts/ambivo-starter-sync.mjs), or ''. */
+export function starterSyncNote(out) {
+  if (out?.changed && out.files?.length) {
+    return `This app was made with an older starter. Dev Studio updated ${out.files.join(' and ')} to the current starter's packages. Ambivo's review accepts only those.`;
+  }
+  if (out?.extras?.length) {
+    const n = out.extras.length;
+    return `This app uses ${n === 1 ? 'a package' : `${n} packages`} the starter does not have: ${out.extras.slice(0, 10).join(', ')}. Ambivo's review will not approve the app until ${n === 1 ? 'it is' : 'they are'} removed.`;
+  }
+  return '';
+}
+
 export const AMBIVO_SIGN_IN_LIMIT = 5;
 export const AMBIVO_SIGN_IN_WINDOW_MS = 10 * 60 * 1000;
 const AMBIVO_CODE_MS = 10 * 60 * 1000;     // how long Dev Studio waits for the emailed code
@@ -410,6 +439,12 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   }
 
   /** The record (or phase entry) that holds a conversation's session, thread and token count. */
+  /** The message for the assistant: the partner's text, or for a port whose phase 0 has not run yet, phase 0 of the port with it. */
+  function portPrompt(rec, text) {
+    if (!rec?.port || rec.port.started || rec.phases?.active !== PHASE0.id) return text;
+    return portPhase0Prompt({ text, framework: rec.port.framework, briefs: rec.brief ?? [], codex: isCodex(rec) });
+  }
+
   function convOf(rec, phaseId, side = null) {
     if (!rec) return null;
     // A side conversation (the user guide) keeps its own session and cost, apart from the phases.
@@ -421,6 +456,19 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   async function readText(id, path) {
     const b = await driver.readFile(id, path).catch(() => null);
     return b ? b.toString('utf8') : null;
+  }
+
+  /**
+   * Keep the object count on the project record fresh, for its card in the list. Reads the one small file
+   * in the container; the caller runs it only when the container is already up (after a turn, or a data
+   * model read), never starting a stopped project just for this. Never throws.
+   */
+  async function refreshObjectsSummary(id) {
+    try {
+      const summary = objectsSummaryFromText(await readText(id, OBJECTS_FILE));
+      await update(id, (p) => { if (summary) p.objectsSummary = summary; else delete p.objectsSummary; });
+    }
+    catch (err) { log(`project ${id}: objects summary: ${err.message}`); }
   }
 
   /** Is this phase finished, as far as files show? { done, error } */
@@ -458,6 +506,20 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     if (!PHASE_ID.test(phaseId)) return [];
     const out = await driver.sh(id, `ls -1 '${shotsDir(phaseId)}' 2>/dev/null || true`).then((o) => o.stdout, () => '');
     return String(out).split('\n').map((x) => x.trim()).filter((x) => SHOT_NAME.test(x)).sort().slice(0, 200);
+  }
+
+  /** The plan in an imported zip, with the phases built before the import marked approved. */
+  async function adoptImportedPlan(id, names) {
+    const text = await readText(id, PHASES_FILE);
+    if (text === null) return;
+    let parsed;
+    try { parsed = parsePhases(text); } catch (err) { if (!(err instanceof PhasesError)) throw err; return syncPhases(id, null); }
+    const note = (pid) => names.has(`app/docs/phases/${pid}.md`);
+    const state = importedPhases(parsed, note);
+    await update(id, (rec) => { if (!rec.phases) { rec.phases = state; rec.phasesError = null; } });
+    const done = state.list.filter((p) => p.status === 'approved').length;
+    log(`project ${id}: imported plan, ${done} of ${state.list.length} phases already built`);
+    emit(id, { kind: 'phases', phase: null });
   }
 
   async function syncPhases(id, phaseId) {
@@ -769,6 +831,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     child.on('error', () => relayed?.revoke());
     child.stdin.end(prompt);
     let buf = '';
+    let sawError = false;   // the run reported an error (a result with is_error, or an error event)
     child.stdout.on('data', (chunk) => {
       buf += chunk;
       let nl;
@@ -780,6 +843,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         try { msg = JSON.parse(line); } catch { continue; }
         const ev = codex ? codexEvent(msg) : toEvent(msg);
         if (!ev) continue;
+        if (ev.kind === 'error' || (ev.kind === 'done' && ev.error)) sawError = true;
         // Sessions, threads and cost go to the conversation (phase) this message runs in; cost and tokens
         // also add to the project's total.
         if (ev.session && ev.session !== session) {
@@ -820,6 +884,11 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     let errText = '';
     child.stderr.on('data', (c) => { errText += c; });
     child.on('close', async (code) => {
+      // A port's phase 0 has started once a run of it ends without an error. Until then, the next message
+      // goes with the port prompt again (a first run can fail on a bad key, after the session began).
+      if (code === 0 && !sawError && phaseId === PHASE0.id && projects[id]?.port && !projects[id].port.started) {
+        await update(id, (rec) => { if (rec.port) rec.port.started = true; });
+      }
       relayed?.revoke();
       if (secrets.length) errText = scrub(errText, secrets);
       if (code !== 0) {
@@ -832,6 +901,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       }
       // Read the phase plan and this phase's handoff note before the page is told the message ended.
       try { await syncPhases(id, phaseId); } catch (err) { log(`project ${id}: phases: ${err.message}`); }
+      // The turn may have changed the app's objects; refresh the count the card shows (container still up).
+      await refreshObjectsSummary(id);
       busy.delete(id);
       touch(id);
       const waiting = queued.get(id);
@@ -840,7 +911,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         // Messages sent while it worked: one more run with all of them, in the order they came.
         emit(id, { kind: 'status', text: waiting.length === 1 ? 'Sending your waiting message.' : `Sending your ${waiting.length} waiting messages.` });
         store.flush(id).catch((err) => log(`project ${id}: saving history: ${err.message}`));
-        turn(id, waiting.join('\n\n'));
+        turn(id, portPrompt(projects[id], waiting.join('\n\n')));
         return;
       }
       emit(id, { kind: 'idle' });
@@ -1631,6 +1702,19 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     });
   }
 
+  /** Run the dev kit's starter sync in a new project. Answers the note for the person, or ''. */
+  async function starterSync(id) {
+    const script = '/opt/ambivo-devkit/scripts/ambivo-starter-sync.mjs';
+    let out;
+    try {
+      out = JSON.parse(String((await driver.sh(id, `[ -f '${script}' ] && [ -f /work/app/package.json ] && node '${script}' /work/app || true`,
+        { workdir: '/work' })).stdout || '').trim() || 'null');
+    } catch (err) { log(`import ${id}: starter sync: ${err.message}`); return ''; }
+    if (!out) return '';
+    log(`import ${id}: starter sync: ${out.changed ? `updated ${(out.files || []).join(', ')}` : out.extras?.length ? `extra packages ${out.extras.join(', ')}` : 'nothing to change'}`);
+    return starterSyncNote(out);
+  }
+
   /** The import itself, from a Buffer or a file reader that passed the person's checks. Answers [status, body]. */
   async function importFrom(user, { src, bytes, fileName, typedName, assistant, limits }) {
     const plan = await planImport(src, limits);   // ImportError: a sentence for the page. Nothing is made yet.
@@ -1642,8 +1726,10 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     const at = Date.now();
     let certificateRemoved = false;
     const briefs = [];
+    let framework = '';
     const onFile = (path, content, r) => {
       if (r.certificateRemoved) certificateRemoved = true;
+      if (plan.hasOriginal && !framework && /^original\/(?:[^/]+\/)?package\.json$/.test(path)) framework = frameworkOf(content);
       const m = /^brief\/([^/]+)$/.exec(path);
       if (!m || briefs.length >= 10) return;
       const b = importedBrief(m[1], content, briefs, at);
@@ -1662,26 +1748,43 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       log(`import ${newId}: ${err.message}`);
       return [500, { error: `Dev Studio could not set up the project. Import the file again. If it fails again, ${askContact.charAt(0).toLowerCase()}${askContact.slice(1)}` }];
     }
+    // An app made with an older starter: its packages are brought up to this dev kit's starter, or the review
+    // refuses them (ambivo-starter-sync.mjs). Never fails the import.
+    const starterNote = plan.briefOnly || plan.port ? '' : await starterSync(newId);
     // brief/<name>.pdf.txt is the text copy Dev Studio made of brief/<name>.pdf: it goes with that entry.
     const names = new Set(plan.entries.map((e) => e.path));
     const brief = briefs.filter((b) => !(b.type === 'txt' && /\.(pdf|docx)\.txt$/i.test(b.name) && names.has(`brief/${b.name.slice(0, -4)}`)))
       .map((b) => (b.type !== 'txt' && names.has(`brief/${b.name}.txt`) ? { ...b, text: `${b.name}.txt` } : b));
     const count = plan.entries.length;
     await store.create({ id: newId, name, created: at, owner: { id: user.id, login: user.login }, ...(assistant === 'codex' ? { assistant } : {}),
-      imported: { file: fileName, files: count, bytes: unpacked, leftOut: plan.leftOut, certificateRemoved, ambivoApp: plan.ambivoApp, at }, ...(brief.length ? { brief } : {}) });
+      imported: { file: fileName, files: count, bytes: unpacked, leftOut: plan.leftOut, certificateRemoved, ambivoApp: plan.ambivoApp, at }, ...(brief.length ? { brief } : {}),
+      // An app made elsewhere: rebuilt from the starter in phases. Phase 0 starts with the partner's first message.
+      // A Download of a port keeps the original and its rules; its plan comes from docs/PHASES.md as usual.
+      ...(plan.hasOriginal ? { port: { framework, started: !plan.port } } : {}), ...(plan.port ? { phases: newPhases('working') } : {}) });
     // The file name and count only: never the files' contents.
     emit(newId, { kind: 'note', imported: { file: fileName, files: count }, text: `Imported from ${fileName}: ${count} ${count === 1 ? 'file' : 'files'}.` });
     if (plan.leftOut) emit(newId, { kind: 'note', text: leftOutNote(plan.leftOut, plan.leftOutKinds) });
     if (certificateRemoved) emit(newId, { kind: 'note', text: CERTIFICATE_NOTE });
-    log(`project ${newId}: imported ${count} files from a zip (${Math.round(bytes / 1024)} KB), ${plan.leftOut} left out${plan.briefOnly ? ', a brief and no app' : ''}`);
-    // A plan (docs/PHASES.md) in the zip makes this a project built in phases, as after a first conversation.
-    try { await syncPhases(newId, null); } catch (err) { log(`project ${newId}: phases: ${err.message}`); }
+    if (starterNote) emit(newId, { kind: 'note', text: starterNote });
+    if (plan.port) emit(newId, { kind: 'note', text: portNote(framework) });
+    log(`project ${newId}: imported ${count} files from a zip (${Math.round(bytes / 1024)} KB), ${plan.leftOut} left out${plan.briefOnly ? ', a brief and no app' : ''}${plan.port ? `, an app made elsewhere (${framework || 'framework not known'}) to port` : plan.hasOriginal ? ', with the original of a port' : ''}`);
+    // A plan (docs/PHASES.md) in the zip makes this a project built in phases. Phases whose handoff note
+    // came with it are already built, so they come in approved (importedPhases).
+    try { await adoptImportedPlan(newId, names); } catch (err) { log(`project ${newId}: phases: ${err.message}`); }
     // Saved to storage now, so the import is there after a restart or on another server.
     if (files) await files.save(newId).catch((err) => log(`project ${newId}: saving files: ${err.message}`));
-    return [201, { id: newId, name, files: count, leftOut: plan.leftOut, certificateRemoved, ambivoApp: plan.ambivoApp }];
+    return [201, { id: newId, name, files: count, leftOut: plan.leftOut, certificateRemoved, ambivoApp: plan.ambivoApp, ...(plan.port ? { port: true } : {}) }];
   }
 
   // ---- phases -------------------------------------------------------------------------------
+  /** Where app reviews are decided, for the admin link. null: a partner cluster whose domain is not known. */
+  function reviewsLink() {
+    if (!isPartnerCluster(config)) return { url: config.partnerProg?.apply?.reviewUrl || 'https://devpartner.ambivo.com', text: 'App reviews are in the Partner Program app' };
+    // The cluster's domain: its apps domain, or else its API's host without the first label (api.<domain>).
+    let domain = String(config.appsDomain || '').trim().replace(/^\.+|\.+$/g, '');
+    if (!domain) { try { domain = new URL(config.ambivoApi).hostname.split('.').slice(1).join('.'); } catch { domain = ''; } }
+    return domain.includes('.') ? { url: `https://tenant-admin.${domain}`, text: 'App reviews are in Tenant Admin' } : null;
+  }
   const phasesOut = (p) => ({ ...phasesView(p.phases, p.phasesError), brief: p.brief ?? [] });
 
   async function startPhase(p, phaseId) {
@@ -1697,7 +1800,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     const fresh = projects[p.id];
     const ph = findPhase(fresh.phases, phaseId);
     emit(p.id, { kind: 'user', text: `Start phase: ${ph.title}` });
-    turn(p.id, openingPrompt(fresh.phases, phaseId, { codex: isCodex(fresh) }));
+    turn(p.id, openingPrompt(fresh.phases, phaseId, { codex: isCodex(fresh), port: !!fresh.port }));
     return [202, phasesOut(projects[p.id])];
   }
 
@@ -1949,6 +2052,9 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   }
 
   // ---- app review: submit, the runner, staff decisions (review.mjs) ---------------------------------
+  // The project's container has this release's dev kit. A container moves to a new runner image only when the
+  // next message starts, and an older kit's checks could refuse what the review now accepts.
+  const kitCurrent = async (pid) => !driver.isCurrent || driver.isCurrent(pid, config.image).catch(() => false);
   const reviews = serverMode ? createReviews({
     config, driver, stateObjects, fetchImpl, log,
     app: {
@@ -1956,6 +2062,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       getProject: (pid) => store.get(pid), writeFile: (pid, path, text) => driver.writeFile(pid, path, text),
       exportTar: (pid) => driver.exportTar(pid),
       sh: (pid, cmd) => driver.sh(pid, cmd, { workdir: '/work' }),
+      kitCurrent,
     },
   }) : createRemoteReviews({
     // The Docker Dev Studio: the hosted one reviews, with the maker's own Ambivo sandbox session.
@@ -1965,12 +2072,21 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       writeFile: (pid, path, text) => driver.writeFile(pid, path, text),
       exportTar: (pid) => driver.exportTar(pid),
       sh: (pid, cmd) => driver.sh(pid, cmd, { workdir: '/work' }),
+      kitCurrent,
     },
   });
   // Queued reviews run one at a time; a restart picks up what was queued.
   if (reviews?.enabled) {
     const t = setInterval(() => reviews.tick().catch((err) => log(`reviews: ${err.message}`)), 60000);
     t.unref?.();
+  }
+  // Support cases (codereader.mjs): Ambivo's own hosted Dev Studio only.
+  // Loaded only when configured: the public dev kit leaves codereader.mjs out (tools/publish_public.py).
+  if (serverMode && config.supportRepoToken) {
+    import('./codereader.mjs').then(({ createCodeReader }) => {
+      const reader = createCodeReader({ config, driver, fetchImpl, log, step: reviews.step, grant: reviews.grant, core: reviews.post });
+      if (reader.enabled) setInterval(() => reader.tick().catch((err) => log(`support cases: ${err.message}`)), 120000).unref?.();
+    }).catch((err) => log(`support cases: the code reader did not load: ${err.message}`));
   }
 
   // ---- deploy: a one-time link for a client's admin (deploy.mjs) ---------------------------------
@@ -2227,6 +2343,9 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         return json(res, 200, {
           mode: serverMode ? 'server' : 'laptop', login: serverMode ? user.login : null, admin: serverMode && isAdmin(user),
           private: !!config.private,
+          // Where app reviews are decided: a partner cluster's superadmin in its Tenant Admin, Ambivo's staff
+          // in the Partner Program app.
+          reviews: reviewsLink(),
           trialNotice: serverMode && !!config.trialNotice,
           local: driver.kind === 'local', projectsRoot: driver.kind === 'local' ? driver.root : undefined,
           claudeSignedIn: ownLogin(),
@@ -2518,7 +2637,11 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       if (sub === 'datamodel' && req.method === 'GET') {
         // The files are read in the container; a project stopped while idle is started first.
         await prepare(id);
-        return json(res, 200, dataModelView(await readText(id, OBJECTS_FILE), await readText(id, MODEL_DOC)));
+        const objectsText = await readText(id, OBJECTS_FILE);
+        // Keep the card's object count in step with what the data model view shows.
+        const summary = objectsSummaryFromText(objectsText);
+        update(id, (rec) => { if (summary) rec.objectsSummary = summary; else delete rec.objectsSummary; });
+        return json(res, 200, dataModelView(objectsText, await readText(id, MODEL_DOC)));
       }
       if (sub === 'brief' && req.method === 'GET') return json(res, 200, { files: p.brief ?? [] });
       if (sub === 'brief' && req.method === 'POST') {
@@ -2539,6 +2662,34 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         if (!png) return json(res, 404, { error: 'There is no such screenshot.' });
         res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=60', 'X-Content-Type-Options': 'nosniff' });
         return res.end(png);
+      }
+      // An app imported before Dev Studio carried phase status: mark the phases it brought built.
+      // Only while no phase after phase 0 has started, so nothing built here is overwritten.
+      if (sub === 'phases' && !phaseId && req.method === 'POST' && url.searchParams.get('from') === 'import') {
+        if (!p.imported) return json(res, 409, { error: 'This app was not imported.' });
+        if (!p.phases) return json(res, 409, { error: 'This app is not built in phases.' });
+        if (busy.has(id)) return json(res, 409, { error: 'The assistant is working. Try again when it finishes.' });
+        if (p.phases.list.some((x) => x.id !== PHASE0.id && x.status !== 'not_started')) {
+          return json(res, 409, { error: 'A phase has already started here, so the plan stays as it is.' });
+        }
+        await prepare(id);
+        const text = await readText(id, PHASES_FILE);
+        let parsed;
+        try { parsed = parsePhases(text ?? ''); } catch (err) { if (err instanceof PhasesError) return json(res, 409, { error: err.message }); throw err; }
+        const notes = new Set();
+        for (const ph of parsed) if ((await readText(id, handoffFile(ph.id))) !== null) notes.add(ph.id);
+        const state = importedPhases(parsed, (pid) => notes.has(pid));
+        await update(id, (rec) => {
+          const p0 = rec.phases.list[0];
+          // Phase 0 keeps what was spent in it here.
+          for (const k of ['session', 'codexThread', 'codexUsage', 'cost', 'tokens', 'started']) if (p0[k] !== undefined) state.list[0][k] = p0[k];
+          rec.phases = state;
+          rec.phasesError = null;
+        });
+        const done = state.list.filter((x) => x.status === 'approved').length;
+        log(`project ${id}: imported plan applied, ${done} of ${state.list.length} phases already built`);
+        emit(id, { kind: 'phases', phase: null });
+        return json(res, 200, phasesOut(projects[id]));
       }
       if (sub === 'phases' && phaseId && req.method === 'POST') {
         if (!p.phases) return json(res, 409, { error: 'This app is not built in phases.' });
@@ -2590,7 +2741,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
           return json(res, 202, { ok: true, queued: true, waiting: q.length });
         }
         emit(id, { kind: 'user', text });
-        turn(id, text);
+        turn(id, portPrompt(p, text));
         return json(res, 202, { ok: true });
       }
       if (sub === 'download' && req.method === 'GET') {

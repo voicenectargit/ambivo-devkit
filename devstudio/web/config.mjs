@@ -174,6 +174,8 @@ export function loadConfig(env = process.env) {
     reviewSecret: String(env.DEVSTUDIO_APP_REVIEW_SECRET || '') === SECRET_PLACEHOLDER ? '' : (env.DEVSTUDIO_APP_REVIEW_SECRET || ''),
     reviewAnthropicKey: String(env.DEVSTUDIO_REVIEW_ANTHROPIC_KEY || '') === SECRET_PLACEHOLDER ? '' : (env.DEVSTUDIO_REVIEW_ANTHROPIC_KEY || ''),
     reviewModel: env.DEVSTUDIO_REVIEW_MODEL || 'claude-opus-5-5',
+    // The support code reader (codereader.mjs): a GitHub token that can only read the listed repositories. Empty: off.
+    supportRepoToken: String(env.DEVSTUDIO_SUPPORT_REPO_TOKEN || '') === SECRET_PLACEHOLDER ? '' : (env.DEVSTUDIO_SUPPORT_REPO_TOKEN || ''),
     // The Docker Dev Studio sends apps for review to this hosted Dev Studio.
     reviewHost: env.DEVSTUDIO_REVIEW_HOST || 'https://devstudio.ambivo.com',
     // Who may sign in beyond the floor, read from the Partner Program app in Ambivo (partnersource.mjs).
@@ -229,6 +231,8 @@ export function loadConfig(env = process.env) {
     if (cfg.partnerProg.apply.on) off.push('apply');
     if (cfg.partnerProg.notify.on) off.push('access emails');
     cfg.partnerProg.on = false;
+    // Ambivo's own source never goes to a partner cluster.
+    cfg.supportRepoToken = '';
     cfg.partnerProg.apply.on = false;
     cfg.partnerProg.notify.on = false;
     // App review stays on with BOTH keys: the runner key of this cluster's own Core and an Anthropic

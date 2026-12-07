@@ -70,8 +70,8 @@ export function zipFiles(files, when = new Date()) {
 // plan with its handoff notes, the dev server's relay, and the package.json scripts that run those tools.
 // .ambivo/ holds the partner's sandbox sample-data manifest and seed scripts, with sandbox record ids.
 export const CLIENT_LEAVE_OUT = ['AGENTS.md', 'tools/', '.ambivo/', 'docs/APP_BRIEF.md', 'docs/DATA_MODEL.md', 'docs/PHASES.md', 'docs/phases/', 'proxy.conf.json'];
-// Outside the app folder: the client's own brief file(s), as uploaded to Dev Studio.
-export const CLIENT_LEAVE_OUT_TOP = ['brief/'];
+// Outside the app folder: the client's own brief file(s), as uploaded to Dev Studio, and the original of a ported app.
+export const CLIENT_LEAVE_OUT_TOP = ['brief/', 'original/'];
 export const CLIENT_SCRIPTS_LEAVE_OUT = ['ambivo:check', 'ambivo:name', 'ambivo:screenshot'];
 
 /**
@@ -82,7 +82,7 @@ export function clientFiles(files) {
   const pre = files.some((f) => f.path === 'app/package.json') ? 'app/' : '';
   const out = [];
   for (const f of files) {
-    if (pre && CLIENT_LEAVE_OUT_TOP.some((x) => f.path.startsWith(x))) continue;
+    if ((pre || f.path.startsWith('original/')) && CLIENT_LEAVE_OUT_TOP.some((x) => f.path.startsWith(x))) continue;
     if (!f.path.startsWith(pre)) { out.push(f); continue; }
     const rel = f.path.slice(pre.length);
     if (CLIENT_LEAVE_OUT.some((x) => (x.endsWith('/') ? rel.startsWith(x) : rel === x))) continue;
