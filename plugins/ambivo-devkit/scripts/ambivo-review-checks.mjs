@@ -188,7 +188,9 @@ function eachMatch(list, re, fn) {
 // ---- outside addresses -----------------------------------------------------------------------------
 {
   const AMBIVO = /(^|\.)ambivo\.com$/i;
-  const ALWAYS = new Set(['fonts.googleapis.com', 'fonts.gstatic.com', 'localhost', '127.0.0.1', 'www.w3.org', 'angular.dev', 'angular.io']);
+  const ALWAYS = new Set(['fonts.googleapis.com', 'fonts.gstatic.com', 'localhost', '127.0.0.1', 'www.w3.org', 'angular.dev', 'angular.io',
+    // The TypeScript docs: the link Angular's own tsconfig comments carry.
+    'www.typescriptlang.org', 'typescriptlang.org']);
   // Names reserved for examples (RFC 2606, RFC 6761): no one can own them, so a hint like name@example.com calls nothing.
   const RESERVED = /(^|\.)(example|test|invalid|localhost)$|(^|\.)example\.(com|net|org)$/i;
   let declared = new Set();

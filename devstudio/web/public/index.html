@@ -349,7 +349,7 @@
     <p class="note">Apps about gambling, sexual content, or content unsuitable for children are refused. Apps for children are welcome when everything in them suits children.</p>
     <p class="note">Each version is reviewed once. After any change, raise the version in src/install/app-objects.json and submit again.</p>
     <div id="reviewLists"></div>
-    <div class="err" id="reviewErr" role="alert"></div>
+    <div class="err" id="reviewErr" role="alert" style="white-space:pre-line"></div>
     <div class="row"><button type="button" class="text" id="reviewClose">Close</button><button id="reviewGo">Submit for review</button></div>
   </form>
 </dialog>
@@ -416,19 +416,20 @@
     <h2 style="margin:0">Import project</h2>
     <p style="margin:0"><small>Bring an app into this Dev Studio. It becomes a new project of yours here.</small></p>
     <div id="importRules" class="importBox">
-      <strong style="font-size:14px">Start every app in Dev Studio or from the Ambivo starter</strong>
-      <p style="margin:0"><small>An app built freely with Codex, Claude Code or another tool cannot be imported. Start the app in Dev Studio, or start it from the Ambivo Angular starter. There is no way around this.</small></p>
-      <p style="margin:0"><small>Why: every app must follow Ambivo's coding standards and run on Ambivo's servers. Apps built in Dev Studio, with its checks, meet both.</small></p>
-      <p style="margin:0 0 4px"><small>Every app must also look and work like Ambivo's own apps. Custom styling made outside Dev Studio is not accepted.</small></p>
+      <strong style="font-size:14px">Every app is built from the Ambivo starter</strong>
+      <p style="margin:0"><small>You can import a web app made anywhere. Dev Studio keeps it as the original and rebuilds the app from the Ambivo Angular starter, in phases. Every app is built from the starter, with no exception.</small></p>
+      <p style="margin:0"><small>Why: every app must follow Ambivo's coding and security standards and run on Ambivo's servers. Apps built from the starter, with Dev Studio's checks, meet both.</small></p>
+      <p style="margin:0 0 4px"><small>Every app must also look and work like Ambivo's own apps. The rebuilt app takes the Ambivo look from the starter.</small></p>
       <strong style="font-size:14px">Which apps you can import</strong>
       <ul class="importRules">
-        <li><small>Apps made in Dev Studio.</small></li>
-        <li><small>Apps made on your computer from the Ambivo Angular starter, with the Ambivo dev kit.</small></li>
-        <li><small>React, Vue and every other framework are refused.</small></li>
-        <li><small>An Angular app made without the Ambivo starter is refused too.</small></li>
-        <li><small>Claude Code, Cursor and other tools are fine on your computer. The app must still start from the Ambivo starter.</small></li>
+        <li><small>Apps made in Dev Studio. They come in as they are.</small></li>
+        <li><small>Apps made on your computer from the Ambivo Angular starter, with the Ambivo dev kit. They come in as they are.</small></li>
+        <li><small>Any other web app, made with React, Vue, Angular, Lovable, Bolt or another tool.</small></li>
+        <li><small>Dev Studio puts that app in the folder <code>original</code>. The assistant reads it and rebuilds the app from the starter. It never runs the original.</small></li>
+        <li><small>The rebuilt app keeps the screens, data and rules. It uses Ambivo sign-in, Ambivo data and the Ambivo look.</small></li>
+        <li><small>A project that is not a web app is refused. A web app has a <code>package.json</code> or an <code>index.html</code>.</small></li>
       </ul>
-      <strong style="font-size:14px">Files the zip must have</strong>
+      <strong style="font-size:14px">Files in an app made from the starter</strong>
       <ul class="importFiles">
         <li><small><code>app/angular.json</code> and <code>app/package.json</code>: the Angular app.</small></li>
         <li><small><code>app/src/ambivo/</code> with <code>SYNCED_FROM_NX.json</code>: the Ambivo look, from the starter. Leave it as it is.</small></li>
@@ -449,12 +450,14 @@
         <li><small>Here, press Import project and choose that file.</small></li>
         <li id="importLinkStep"><small>Files over 50 MB, up to 500 MB, upload through a private link. The link works for 1 hour.</small></li>
         <li><small>Open the imported app. Submit it for review, then install it in each company.</small></li>
+        <li><small>For an app made elsewhere, send a message to start the rebuild. Approve each phase in Preview, then submit the app for review.</small></li>
       </ol>
       <p id="importLinkCleanup" style="margin:0 0 4px"><small>Dev Studio deletes an uploaded file after the import. Anything left behind is deleted within 2 hours.</small></p>
       <ul class="importNotes" style="margin:0;padding-left:20px">
         <li><small>Dev Studio copies the app's screens, data model and scheduled jobs.</small></li>
         <li><small>Dev Studio leaves out records, chat history and job secrets.</small></li>
         <li><small>Dev Studio also leaves out node_modules, dist, .env files, Git history and editor settings.</small></li>
+        <li><small>From an app made elsewhere, Dev Studio also leaves out instructions for AI assistants, such as AGENTS.md and CLAUDE.md.</small></li>
         <li><small>Import only zips that you or your team made.</small></li>
         <li><small>A zip with only a brief is fine. It imports as a project with no app yet.</small></li>
       </ul>
@@ -581,6 +584,12 @@ async function loadList() {
     li.innerHTML = `<span></span><small></small>`;
     li.firstChild.textContent = p.name;
     li.lastChild.textContent = p.busy ? 'Working…' : new Date(p.created).toLocaleString();
+    const s = p.objectsSummary;
+    if (s && s.objects) {
+      const counts = document.createElement('small');
+      counts.textContent = `${s.objects} object${s.objects === 1 ? '' : 's'} · ${s.fields} field${s.fields === 1 ? '' : 's'}`;
+      li.append(counts);
+    }
     li.onclick = () => open(p.id);
     $('#list').append(li);
   }
@@ -2538,8 +2547,10 @@ function showMe() {
     }
   }
   $('#signOutBtn').hidden = me.mode !== 'server';
-  // Ambivo staff review apps, see use and cost, and manage access in the Partner Program app.
-  $('#staffLink').hidden = !me.admin;
+  // Reviews are decided in the Partner Program app (Ambivo) or the cluster's Tenant Admin (a partner).
+  // A partner cluster whose Tenant Admin address is not known shows no link rather than Ambivo's.
+  $('#staffLink').hidden = !me.admin || !me.reviews?.url;
+  if (me.reviews?.url) { $('#staffLink').href = me.reviews.url; $('#staffLink').textContent = me.reviews.text; }
   // The trial note is for the hosted Dev Studio. On the maker's own computer, say where the apps are saved.
   // The server says whether to show it (DEVSTUDIO_TRIAL_NOTICE); a partner's own install turns it off.
   if (me.local) {

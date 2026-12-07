@@ -45497,8 +45497,9 @@ async function isGone(call, session, r) {
 
 // src/certify.mjs
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync4, readFileSync as readFileSync4, writeFileSync as writeFileSync4, readdirSync, lstatSync, mkdirSync as mkdirSync4 } from "node:fs";
-import { join as join4, basename } from "node:path";
+import { existsSync as existsSync4, readFileSync as readFileSync4, writeFileSync as writeFileSync4, readdirSync, lstatSync, mkdirSync as mkdirSync4, mkdtempSync, rmSync as rmSync2 } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as join4, basename, dirname as dirname2 } from "node:path";
 
 // ../devstudio/web/fingerprint.mjs
 import { createHash as createHash2 } from "node:crypto";
@@ -45566,7 +45567,71 @@ function tarOf(files) {
   return Buffer.concat(out);
 }
 
+// ../devstudio/web/review-preflight.mjs
+var SHOW = 8;
+var CHECK_OF = {
+  "outside-address": "hosts",
+  "api-route": "routes",
+  pattern: "patterns",
+  security: "secrets",
+  standards: "rules",
+  "about-page": "rules"
+};
+function preflightProblems(fixed) {
+  const checks = Array.isArray(fixed?.checks) ? fixed.checks : [];
+  const findings = Array.isArray(fixed?.findings) ? fixed.findings : [];
+  const serious = findings.filter((f) => f && (f.severity === "critical" || f.severity === "high"));
+  const out = serious.map((f) => {
+    const where = f.file ? ` (${f.file}${Number.isInteger(f.line) && f.line > 0 ? ` line ${f.line}` : ""})` : "";
+    return `${String(f.title || "Problem").slice(0, 300)}${where}`;
+  });
+  const named = new Set(serious.map((f) => CHECK_OF[f.category] || f.category));
+  for (const c of checks) {
+    if (c?.status === "fail" && !named.has(c.id)) out.push(`${String(c.name || c.id).slice(0, 200)}: ${String(c.detail || "failed").slice(0, 300)}`);
+  }
+  return [...new Set(out)];
+}
+function preflightMessage(problems) {
+  if (!problems.length) return "";
+  const list = problems.slice(0, SHOW).map((p) => `- ${p}`);
+  if (problems.length > SHOW) list.push(`- and ${problems.length - SHOW} more`);
+  return [
+    `Fix these first. Ambivo's review would not approve the app with ${problems.length === 1 ? "this problem" : "these problems"}:`,
+    ...list,
+    "This version was not submitted, so you can submit it again after the fix."
+  ].join("\n");
+}
+function parseChecks(stdout) {
+  try {
+    const out = JSON.parse(String(stdout || "").trim());
+    return out && Array.isArray(out.checks) && Array.isArray(out.findings) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 // src/certify.mjs
+import { spawnSync } from "node:child_process";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+var HERE = dirname2(fileURLToPath2(import.meta.url));
+var CHECKS_SCRIPT = [
+  join4(HERE, "..", "scripts", "ambivo-review-checks.mjs"),
+  join4(HERE, "..", "..", "plugins", "ambivo-devkit", "scripts", "ambivo-review-checks.mjs")
+].find((p) => existsSync4(p)) || "";
+function runReviewChecks(projectDir) {
+  if (!CHECKS_SCRIPT) return null;
+  const dir = mkdtempSync(join4(tmpdir(), "ambivo-review-checks-"));
+  try {
+    for (const f of appFiles(projectDir)) {
+      mkdirSync4(dirname2(join4(dir, f.path)), { recursive: true });
+      writeFileSync4(join4(dir, f.path), f.content);
+    }
+    const r = spawnSync(process.execPath, [CHECKS_SCRIPT, dir], { encoding: "utf8", timeout: 12e4, maxBuffer: 16 << 20 });
+    return r.status === 0 ? parseChecks(r.stdout) : null;
+  } finally {
+    rmSync2(dir, { recursive: true, force: true });
+  }
+}
 var ABOUT_LOCK = {
   "src/ambivo-about/about.page.ts": ["e7ab6a1067f731ac22e675c5decdab90eb6ea97ce91537ac41e08cfd22b0d1a6"],
   "src/ambivo-about/about.ts": ["7d850408b4e4ac5703ef52dad47160d7eb3402767eba1b4fd99535cded14c331"]
@@ -45639,7 +45704,7 @@ async function hosted(method, path, token, body, fetchImpl, contentType = "appli
   if (!r.ok) throw new AmbivoError(out?.error || `The review service answered with an error (${r.status}).`, r.status === 401 ? "SESSION_EXPIRED" : `HTTP_${r.status}`, r.status);
   return out;
 }
-async function submitApp(projectDir, info = {}, { fetchImpl = fetch, session = currentSession() } = {}) {
+async function submitApp(projectDir, info = {}, { fetchImpl = fetch, session = currentSession(), checks = runReviewChecks } = {}) {
   const at = (rel) => join4(projectDir, rel);
   for (const [rel, hashes] of Object.entries(ABOUT_LOCK)) {
     if (!existsSync4(at(rel))) throw new AmbivoError(`${rel} is missing. Put back the dev kit's copy of the About page.`, "APP_ABOUT_CHANGED");
@@ -45666,6 +45731,9 @@ async function submitApp(projectDir, info = {}, { fetchImpl = fetch, session = c
   writeFileSync4(at(ABOUT_INFO_FILE), JSON.stringify(about, null, 2) + "\n");
   if (!session?.token) throw new AmbivoError("Not signed in. In a terminal, run: node <plugin>/mcp/ambivo-mcp.mjs login", "NOT_SIGNED_IN");
   if (session.expired) throw new AmbivoError("The Ambivo session has expired. In a terminal, run the login command again.", "SESSION_EXPIRED");
+  const fixed = checks(projectDir);
+  const stop = fixed ? preflightMessage(preflightProblems(fixed)) : "";
+  if (stop) throw new AmbivoError(stop, "REVIEW_CHECKS_FAILED");
   const files = appFiles(projectDir);
   const out = await hosted("POST", `/api/review-upload?project=${encodeURIComponent(basename(projectDir))}`, session.token, tarOf(files), fetchImpl);
   const review = out.review;

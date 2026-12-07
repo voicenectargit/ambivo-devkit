@@ -22,6 +22,9 @@ import { randomBytes } from 'node:crypto';
 import { parseTar } from './github.mjs';
 import { codeFiles, fingerprint, tarOf, tarSurprises } from './fingerprint.mjs';
 import { ABOUT_LOCK, aboutProblems, sha256Text } from './about.mjs';
+import { settingsFiles, settingsChecks, settingsAgentPrompt, SETTINGS_BUILD } from './review-settings.mjs';
+import { preflight } from './review-preflight.mjs';
+import { EXPORT_EXCLUDES } from './drivers/docker.mjs';
 
 export const RUNNER_VERSION = '1';
 // The review agent's budget through the relay (Claude Code also makes small Haiku calls, which are allowed).
@@ -336,6 +339,13 @@ export function createReviews({ config, driver, stateObjects, fetchImpl = fetch,
     try {
       const odd = await hiddenFiles((cmd) => app.sh(project.id, cmd));
       if (odd) throw new ReviewError(odd);
+      // Only on this release's dev kit: an older one could refuse what the review accepts.
+      const pre = app.kitCurrent && !(await app.kitCurrent(project.id)) ? { message: '' }
+        : await preflight((cmd) => app.sh(project.id, cmd), { excludes: EXPORT_EXCLUDES });
+      if (pre.message) {
+        log(`project ${project.id}: review submit stopped by the checks (${pre.problems.length} problems)`);
+        return [409, { error: pre.message, problems: pre.problems }];
+      }
       files = parseTar(await readStream(app.exportTar(project.id).stdout, TAR_MAX));
     } catch (err) {
       if (err instanceof ReviewError) return [err.status, { error: err.message }];
@@ -535,10 +545,22 @@ export function createReviews({ config, driver, stateObjects, fetchImpl = fetch,
     const cid = reviewContainerId(rid);
     const started = now();
     if (!SHA_RE.test(String(review.code_sha256))) throw new Error('The review has no code fingerprint.');
-    const obj = await stateObjects.get(reviewTarKey(review.code_sha256));
-    if (!obj) throw new Error('The submitted files are missing on Dev Studio.');
-    // The files must still be what was fingerprinted.
-    if (fingerprint(parseTar(obj.body)) !== review.code_sha256) throw new Error('The stored files do not match the fingerprint.');
+    // An app built from settings (kind metadata_bundle, review-settings.mjs): Core froze the bundle and computed its
+    // fingerprint, and serves it checked against it. The agent reads it as files; there is nothing to build.
+    const settings = review.kind === 'metadata_bundle';
+    let tarBody, bundle;
+    if (settings) {
+      const got = await core('GET', `app_review/runner/${rid}/bundle`);
+      if (got.bundle_sha256 !== review.code_sha256 || !got.bundle) throw new Error('The submitted settings do not match the review.');
+      bundle = got.bundle;
+      tarBody = tarOf(settingsFiles(bundle));
+    } else {
+      const obj = await stateObjects.get(reviewTarKey(review.code_sha256));
+      if (!obj) throw new Error('The submitted files are missing on Dev Studio.');
+      // The files must still be what was fingerprinted.
+      if (fingerprint(parseTar(obj.body)) !== review.code_sha256) throw new Error('The stored files do not match the fingerprint.');
+      tarBody = obj.body;
+    }
     // A review withdrawn while it runs: its container goes, which ends the step that is running.
     let withdrawn = false, ended = false;
     const watch = setInterval(async () => {
@@ -562,16 +584,20 @@ export function createReviews({ config, driver, stateObjects, fetchImpl = fetch,
       // Reviews keep their own npm cache: a package fetched for one partner's review never reaches a project.
       await driver.create(cid, config.image, { npmCache: 'ds-review-npm-cache' });
       // The certificate file is written after a review, so the frozen copy has none; the About page imports it.
-      const untar = await step(cid, ['sh', '-c', 'mkdir -p /work/app && tar -xf - -C /work/app && mkdir -p /work/app/src/install && '
+      const untar = await step(cid, ['sh', '-c', settings ? 'mkdir -p /work/app && tar -xf - -C /work/app'
+        : 'mkdir -p /work/app && tar -xf - -C /work/app && mkdir -p /work/app/src/install && '
         + 'printf \'{\\n  "certificate": null\\n}\\n\' > /work/app/src/install/ambivo-certificate.json'],
-      { input: obj.body, timeoutMs: STEP_MS.untar, workdir: '/work' });
+      { input: tarBody, timeoutMs: STEP_MS.untar, workdir: '/work' });
       if (untar.code !== 0) throw new Error(`The files could not be unpacked: ${untar.err.slice(-300)}`);
 
       stopped();
-      const fx = await step(cid, ['node', `${KIT}/scripts/ambivo-review-checks.mjs`, '/work/app'], { timeoutMs: STEP_MS.checks });
-      stopped();
       let fixed;
-      try { fixed = JSON.parse(fx.out); } catch { throw new Error(`The fixed checks did not finish: ${fx.err.slice(-300)}`); }
+      if (settings) fixed = settingsChecks(bundle);
+      else {
+        const fx = await step(cid, ['node', `${KIT}/scripts/ambivo-review-checks.mjs`, '/work/app'], { timeoutMs: STEP_MS.checks });
+        stopped();
+        try { fixed = JSON.parse(fx.out); } catch { throw new Error(`The fixed checks did not finish: ${fx.err.slice(-300)}`); }
+      }
 
       let agent = null, agentError = '', usage = {};
       // The partner's own instructions and tool servers for an AI must not reach the review agent.
@@ -588,7 +614,9 @@ export function createReviews({ config, driver, stateObjects, fetchImpl = fetch,
         let a;
         try {
         const ambivoApp = !!config.partnerProg?.tenant && String(review.company_id || '') === config.partnerProg.tenant;
-        a = await step(cid, ['claude', '-p', agentPrompt(review.refused_categories || [], { ambivoApp }),
+        const prompt = settings ? settingsAgentPrompt(review.refused_categories || [])
+          : agentPrompt(review.refused_categories || [], { ambivoApp });
+        a = await step(cid, ['claude', '-p', prompt,
           '--output-format', 'json', '--model', config.reviewModel, '--max-turns', '80',
           '--strict-mcp-config', '--settings', AGENT_SETTINGS,
           '--allowedTools', 'Read', 'Grep', 'Glob',
@@ -610,7 +638,8 @@ export function createReviews({ config, driver, stateObjects, fetchImpl = fetch,
       if (agentError) throw new Error(agentError);
       let build;
       const packagesOk = (fixed.checks || []).some((c) => c.id === 'packages' && c.status === 'pass');
-      if (!packagesOk) build = { id: 'build', name: 'The app builds', status: 'skipped', detail: 'Not built: the package check failed.' };
+      if (settings) build = SETTINGS_BUILD;
+      else if (!packagesOk) build = { id: 'build', name: 'The app builds', status: 'skipped', detail: 'Not built: the package check failed.' };
       else {
         // Installed from Ambivo's own package files, never the partner's lock (which could fetch anything);
         // the packages check passed, so the app uses only packages the starter has. No install scripts.
@@ -675,7 +704,15 @@ export function createReviews({ config, driver, stateObjects, fetchImpl = fetch,
     return out.certificate;
   }
 
-  return { enabled, submit, upload, uploaded, uploadedWithdraw, withdraw, forProject, tick, run, relay };
+  /** A one-time relay token for another runner on this server (codereader.mjs), with the same budget. */
+  function grant(id, ms) {
+    const token = randomBytes(24).toString('base64url');
+    relayTokens.set(token, { rid: id, until: now() + ms });
+    return { token, revoke: () => relayTokens.delete(token) };
+  }
+
+  return { enabled, submit, upload, uploaded, uploadedWithdraw, withdraw, forProject, tick, run, relay, grant, step,
+    post: (path, body) => core('POST', path, body) };
 }
 
 /**
@@ -704,6 +741,10 @@ export function createRemoteReviews({ config, fetchImpl = fetch, log = console.l
     if (!s?.token) return [409, { error: signIn, signIn: true }];
     const odd = await hiddenFiles((cmd) => app.sh(project.id, cmd));
     if (odd) return [409, { error: odd }];
+    // Only on this release's dev kit: an older one could refuse what the review accepts.
+    const pre = app.kitCurrent && !(await app.kitCurrent(project.id)) ? { message: '' }
+      : await preflight((cmd) => app.sh(project.id, cmd), { excludes: EXPORT_EXCLUDES });
+    if (pre.message) return [409, { error: pre.message, problems: pre.problems }];
     const chunks = []; let n = 0;
     try {
       for await (const c of app.exportTar(project.id).stdout) { n += c.length; if (n > TAR_MAX) return [413, { error: 'The app is larger than 60 MB without node_modules.' }]; chunks.push(c); }
