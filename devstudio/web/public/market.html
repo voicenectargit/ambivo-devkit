@@ -43,6 +43,7 @@
   <div class="card" id="about" hidden>
     <p id="intro"></p>
     <p class="muted" id="summary"></p>
+    <p id="ends" hidden></p>
     <h2 id="listTitle"></h2>
     <ul class="objects" id="objects"></ul>
     <p class="muted">New custom objects start empty. The install changes nothing else in your company.</p>
@@ -112,7 +113,15 @@
     return out;
   }
 
+  // The date the app stops working, when its maker set one.
+  function endsLine() {
+    const d = info.expiresOn;
+    $('#ends').hidden = !d;
+    if (d) $('#ends').textContent = `This app stops working after ${new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' })}, UTC. Your data is kept.`;
+  }
+
   function about() {
+    endsLine();
     $('#title').textContent = `Install ${info.appName}`;
     const by = info.publisher ? ` from ${info.publisher}` : '';
     $('#intro').textContent = `${info.appName} version ${info.appVersion}${by}.`;

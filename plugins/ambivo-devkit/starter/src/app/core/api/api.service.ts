@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
-import { inject, Injectable } from '@angular/core';
+import { inject, Injectable, signal } from '@angular/core';
 import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { Observable, of, Subject, throwError } from 'rxjs';
-import { catchError, switchMap } from 'rxjs/operators';
+import { catchError, switchMap, tap } from 'rxjs/operators';
 import { APP_CONFIG } from '../config/app-config';
 import { ApiError } from './api-error';
 
@@ -48,6 +48,13 @@ export class ApiService {
   /** Emits when the API says the session is no longer valid (HTTP 401). */
   readonly unauthorized$ = new Subject<void>();
 
+  private _ended = signal('');
+  /**
+   * The API's words once this app is past its expiry date (`APP_EXPIRED`), else ''. App shows them on every
+   * screen. The person stays signed in: signing in again would not help.
+   */
+  readonly ended = this._ended.asReadonly();
+
   get<T = any>(request: ApiRequest): Observable<T> {
     return this.request<T>('GET', request);
   }
@@ -78,6 +85,7 @@ export class ApiService {
         switchMap((res) =>
           res?.result === 2 ? throwError(() => this.fromRefusal(res, endpoint)) : of(res as T),
         ),
+        tap({ error: (err: ApiError) => err.code === 'APP_EXPIRED' && this._ended.set(err.message) }),
       );
   }
 
@@ -90,6 +98,9 @@ export class ApiService {
       return new ApiError($localize`No connection. Check your internet and try again.`, 'NETWORK_ERROR', endpoint);
     }
     if (err.status === 403) {
+      // An expired app answers 403 too, with its own code and words.
+      const refusal = err.error && typeof err.error === 'object' ? this.fromRefusal(err.error, endpoint) : null;
+      if (refusal?.code === 'APP_EXPIRED') return refusal;
       // The Ambivo firewall answers 403 to a browser on an address it does not allow.
       return new ApiError($localize`This address cannot reach Ambivo yet. Ask your administrator.`, 'HTTP_403', endpoint);
     }

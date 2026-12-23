@@ -39,6 +39,8 @@ import { createReviews, createRemoteReviews, hiddenFiles, reviewTarKey } from '.
 import { createKeyRelay, RELAY_ROUTE, scrub } from './keyrelay.mjs';
 import { fingerprint } from './fingerprint.mjs';
 import { JOBS_FILE, JOB_ID, JobsError, cleanJobsDoc, coreCall, jobsForCore, objectsForJobs, secretProblem, jobPresets } from './appjobs.mjs';
+import { createExpiry, resolveExpiry, expiryOptions, expiryView, expiredText, isExpired } from './expiry.mjs';
+import { setInstallable, installableState } from './installable.mjs';
 
 /** Exit codes that mean a run hit its container's memory cap (see the error emitted when a run ends). */
 const OUT_OF_MEMORY_CODES = new Set([134, 137]);
@@ -330,7 +332,7 @@ export const AMBIVO_ENDED = 'Your Ambivo sandbox sign-in has ended. Sign in agai
  *                        when config.partnerProg.on and `access` is not given.
  * @param keepAliveMs     how often an open event stream gets a comment line (KEEPALIVE_MS)
  */
-export function createApp({ config, driver, keys, github = null, ambivoSessions = null, projectStore = null, files = null, shares = null, openaiKeys = null, githubTokens = null, ambivoPending = null, deploySessions = null, deployPending = null, objects = null, access: accessIn = null, partnerSource: partnerSourceIn = null, fetchImpl = fetch, log = console.log, previewPoll = { tries: 90, ms: 2000 }, importMax = IMPORT_MAX, importQuota = IMPORT_QUOTA, diskFreeFn = diskFree, keepAliveMs = KEEPALIVE_MS, runInTimeoutMs = RUN_IN_TIMEOUT_MS, keyRelay = null, relayFetch = fetch }) {
+export function createApp({ config, driver, keys, github = null, ambivoSessions = null, projectStore = null, files = null, shares = null, openaiKeys = null, githubTokens = null, ambivoPending = null, deploySessions = null, deployPending = null, objects = null, access: accessIn = null, partnerSource: partnerSourceIn = null, fetchImpl = fetch, log = console.log, previewPoll = { tries: 90, ms: 2000 }, importMax = IMPORT_MAX, importQuota = IMPORT_QUOTA, diskFreeFn = diskFree, keepAliveMs = KEEPALIVE_MS, runInTimeoutMs = RUN_IN_TIMEOUT_MS, coreTimeoutMs = undefined, keyRelay = null, relayFetch = fetch }) {
   // The Partner Program source (config.partnerProg.on): who may sign in beyond the floor comes from there.
   const partnerSource = partnerSourceIn ?? (!accessIn && config.partnerProg?.on
     ? createPartnerSource({ config, fetchImpl, objects: objects || keys?.store || createLocalObjects(config.data), lookup: github ? (name) => github.lookup(name) : null, log })
@@ -670,6 +672,31 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     if (!s) return null;
     return { AMBIVO_TOKEN: s.token, ...(s.apiUrl && s.apiUrl !== AMBIVO_DEFAULT_API ? { AMBIVO_API_URL: s.apiUrl } : {}) };
   }
+
+  /** The builder's Ambivo sandbox session for a call to Core (coreCall), or null. */
+  async function coreSession(id, p) {
+    const amb = await ambivoEnv(id, p);
+    if (!amb || amb === 'ended') return null;
+    const apiUrl = amb.AMBIVO_API_URL || (!serverMode ? localAmbivoSession()?.apiUrl : null) || config.ambivoApi;
+    return { fetchImpl, apiUrl, token: amb.AMBIVO_TOKEN };
+  }
+
+  // ---- the app's end date (expiry.mjs) ------------------------------------------------------
+  const freshProject = (pid) => store.get(pid, { refresh: !busy.has(pid) });
+  const expiry = createExpiry({
+    getProject: freshProject, update, session: coreSession, fetchImpl, log,
+    note: (pid, text) => emit(pid, { kind: 'note', text }),
+    changed: (pid) => endShare(projects[pid]), timeoutMs: coreTimeoutMs,
+    readAppIds: async (pid, start) => {
+      if (start) await prepare(pid);
+      try {
+        const o = JSON.parse(await readText(pid, OBJECTS_FILE));
+        return { appId: String(o?.app_id || ''), appKey: String(o?.app_key || '') };
+      } catch { return {}; }
+    },
+  });
+  /** A project record as the page gets it: its end date and what Ambivo knows of it. */
+  const withExpiry = (p) => ({ ...p, expiresOn: p.expiresOn ?? null, expiry: expiryView(p) });
 
   /** Run a command in the project's container and collect what it prints. */
   /** Runs a command in the project's container. Always settles: on exit, on a spawn error, or at the time limit. */
@@ -1424,6 +1451,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
    * A missing one is put back from the object store first, when a copy is there.
    */
   async function shareState(p) {
+    // An expired link is never put back, even when turning it off failed.
+    if (p.share?.on && isExpired(p)) { await endShare(p); return { on: false, at: projects[p.id]?.share?.at }; }
     if (!p.share?.on) return p.share ? { on: false, at: p.share.at } : { on: false };
     if (!share.exists(p.id)) await share.restore(p.id).catch((err) => log(`share ${p.id}: restoring: ${err.message}`));
     return { ...p.share, url: shareUrl(p.id), ...(share.exists(p.id) ? {} : { missing: true }) };
@@ -1436,6 +1465,12 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   async function restoreShares() {
     let n = 0;
     for (const p of await store.listAll()) {
+      if (p?.share?.on && isExpired(p)) {
+        // Its saved copy goes too, so no later start puts the link back.
+        try { await store.get(p.id); await endShare(p); }
+        catch (err) { log(`share ${p.id}: reading the expired app: ${err.message}`); }
+        continue;
+      }
       if (!p?.share?.on || share.exists(p.id)) continue;
       try { if ((await share.restore(p.id)) === 'restored') n++; }
       catch (err) { log(`share ${p.id}: restoring: ${err.message}`); }
@@ -1444,13 +1479,19 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   }
 
   const sharing = new Set();
+  const shareExpired = (p) => [409, { error: expiredText(p.expiresOn, 'Change or remove the date, then share it.'), expired: true }];
   async function makeShare(id) {
+    if (isExpired(projects[id])) return shareExpired(projects[id]);
     if (sharing.has(id)) return [409, { error: 'The app is already being built for sharing. Wait for it to finish.' }];
     sharing.add(id);
     try {
       await prepare(id);
       emit(id, { kind: 'note', text: 'Building the app for sharing…' });
       const built = await share.build(id);
+      // The date can pass, or change, while the app builds.
+      const now = await freshProject(id);
+      if (!now) return [404, { error: 'No such project' }];
+      if (isExpired(now)) return shareExpired(now);
       share.publish(id, built);
       // A copy in the object store, so a restart or another server can put the link back.
       await share.save(id, built).catch((err) => log(`share ${id}: saving the build: ${err.message}`));
@@ -1468,12 +1509,48 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     }
   }
 
-  async function stopShare(id) {
+  async function stopShare(id, note = 'The share link is off.') {
     await share.remove(id);
     const at = Date.now();
     await update(id, (rec) => { rec.share = { on: false, at }; });
-    emit(id, { kind: 'note', text: 'The share link is off.' });
+    emit(id, { kind: 'note', text: note });
     return { on: false, at };
+  }
+
+  /**
+   * Turn off the share link of an app whose expiry date has passed. True when it was turned off. A failure
+   * is logged and tried again at the next sweep, so it never fails the request that noticed it.
+   */
+  async function endShare(p) {
+    if (!p?.share?.on || !isExpired(p)) return false;
+    try { await stopShare(p.id, expiredText(p.expiresOn, 'The share link is off.')); }
+    catch (err) { log(`share ${p.id}: turning off an expired link: ${err.message}`); return false; }
+    log(`share ${p.id}: off, the app expired after ${p.expiresOn}`);
+    return true;
+  }
+
+  /**
+   * Caddy serves share files from this host's disk and never asks web, so an expired app's link stops only
+   * when its files go. server.mjs runs this every minute, over the shares on this host. A date passes only
+   * when the UTC day changes, so each share's record is read once an hour (and again after a failure). Each
+   * hour and not each day, because a date that has already passed can arrive from Ambivo through another server.
+   */
+  const checkedIn = new Map();   // id -> the UTC hour its share was last found in order
+  async function expireShares(now = Date.now()) {
+    const hour = new Date(now).toISOString().slice(0, 13);
+    let n = 0;
+    for (const id of share.ids()) {
+      if (checkedIn.get(id) === hour) continue;
+      try {
+        const p = await freshProject(id);
+        if (p && isExpired(p)) {
+          // Off already means another server turned it off, and this one still has the files.
+          if (!p.share?.on) await share.remove(id);
+          else if (await endShare(p)) n++;
+        } else checkedIn.set(id, hour);
+      } catch (err) { log(`share ${id}: turning off an expired link: ${err.message}`); }
+    }
+    return n;
   }
 
   // ---- the client's brief -------------------------------------------------------------------
@@ -1757,6 +1834,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       .map((b) => (b.type !== 'txt' && names.has(`brief/${b.name}.txt`) ? { ...b, text: `${b.name}.txt` } : b));
     const count = plan.entries.length;
     await store.create({ id: newId, name, created: at, owner: { id: user.id, login: user.login }, ...(assistant === 'codex' ? { assistant } : {}),
+      expiresOn: null,
       imported: { file: fileName, files: count, bytes: unpacked, leftOut: plan.leftOut, certificateRemoved, ambivoApp: plan.ambivoApp, at }, ...(brief.length ? { brief } : {}),
       // An app made elsewhere: rebuilt from the starter in phases. Phase 0 starts with the partner's first message.
       // A Download of a port keeps the original and its rules; its plan comes from docs/PHASES.md as usual.
@@ -1771,6 +1849,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     // A plan (docs/PHASES.md) in the zip makes this a project built in phases. Phases whose handoff note
     // came with it are already built, so they come in approved (importedPhases).
     try { await adoptImportedPlan(newId, names); } catch (err) { log(`project ${newId}: phases: ${err.message}`); }
+    // A downloaded app may already have an expiry date in Ambivo: show it from the start.
+    await expiry.refresh(newId).catch((err) => log(`project ${newId}: reading the expiry date: ${err.message}`));
     // Saved to storage now, so the import is there after a restart or on another server.
     if (files) await files.save(newId).catch((err) => log(`project ${newId}: saving files: ${err.message}`));
     return [201, { id: newId, name, files: count, leftOut: plan.leftOut, certificateRemoved, ambivoApp: plan.ambivoApp, ...(plan.port ? { port: true } : {}) }];
@@ -1853,12 +1933,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     const signInText = serverMode
       ? 'Sign in to your Ambivo sandbox first, with the button on the left.'
       : `Sign in to Ambivo on this computer first. Run this in a terminal: ${config.loginCommand || LOGIN_COMMAND}`;
-    const session = async () => {
-      const amb = await ambivoEnv(id, p);
-      if (!amb || amb === 'ended') return null;
-      const apiUrl = amb.AMBIVO_API_URL || (!serverMode ? localAmbivoSession()?.apiUrl : null) || config.ambivoApi;
-      return { fetchImpl, apiUrl, token: amb.AMBIVO_TOKEN };
-    };
+    const session = () => coreSession(id, p);
     const fail = (r) => [r.status, { error: r.error, code: r.code || undefined, ...(r.signIn ? { ambivoSignIn: true } : {}) }];
     await prepare(id);
     const objectsText = await readText(id, OBJECTS_FILE);
@@ -2098,7 +2173,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       sh: (pid, cmd) => driver.sh(pid, cmd, { workdir: '/work' }),
       isBusy: (pid) => busy.has(pid),
       aboutRefusal: (pid) => aboutRefusal(pid, 'The deploy link'),
-      certificateRefusal, reviewedFiles, runReviewed,
+      certificateRefusal, reviewedFiles, runReviewed, expiryGate: expiry.gate,
       setBusy: (pid, on) => { if (on) busy.add(pid); else { busy.delete(pid); touch(pid); } },
       update, emit, publicUrl: publicOrigin,
     },
@@ -2111,7 +2186,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     app: {
       getProject: (pid) => store.get(pid, { refresh: true }), ownerId, ambivoSession: (uid) => (ambivoSessions ? ambivoSession(uid) : null),
       prepare, sh: (pid, cmd) => driver.sh(pid, cmd, { workdir: '/work' }), isBusy: (pid) => busy.has(pid),
-      aboutRefusal: (pid) => aboutRefusal(pid, 'Publishing'), certificateRefusal, runReviewed,
+      aboutRefusal: (pid) => aboutRefusal(pid, 'Publishing'), certificateRefusal, runReviewed, expiryGate: expiry.gate,
       update, emit, publicUrl: publicOrigin,
     },
   }) : null;
@@ -2122,7 +2197,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   const MARKET_COOKIE = cookieBase.secure ? '__Host-ds_market' : 'ds_market';
 
   // ---- requests -----------------------------------------------------------------------------
-  const ROUTE = new RegExp(`^/api/projects(?:/(${ID}))?(?:/(events|messages|download|keys|preview|push|share|brief|phases|datamodel|settings|guide|teardown|deploy|jobs|review|market))?(?:/([a-z][a-z0-9-]{0,39})/(start|approve|reopen|screens))?$`);
+  const ROUTE = new RegExp(`^/api/projects(?:/(${ID}))?(?:/(events|messages|download|keys|preview|push|share|brief|phases|datamodel|settings|expiry|installable|guide|teardown|deploy|jobs|review|market))?(?:/([a-z][a-z0-9-]{0,39})/(start|approve|reopen|screens))?$`);
 
   async function handler(req, res) {
     const url = new URL(req.url, 'http://x');
@@ -2138,7 +2213,11 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       // Laptop mode: a share link is http://s-<id>.localhost:<port>/ (browsers send *.localhost here).
       if (!serverMode) {
         const sh = String(req.headers.host || '').toLowerCase().match(new RegExp(`^s-(${ID})\\.localhost(?::\\d+)?$`));
-        if (sh) return await share.serve(req, res, sh[1], url, { on: !!projects[sh[1]]?.share?.on });
+        if (sh) {
+          const shared = projects[sh[1]] ?? await store.get(sh[1]);
+          await endShare(shared);
+          return await share.serve(req, res, sh[1], url, { on: !!projects[sh[1]]?.share?.on });
+        }
       }
       // Laptop mode has no sign-in, and a run can do anything in the project: refuse other sites and rebound hosts.
       if (!serverMode && !localRequestAllowed(req)) return json(res, 403, { error: 'Open Dev Studio at http://localhost.' });
@@ -2361,6 +2440,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         else if (req.method !== 'GET') return json(res, 405, { error: 'Not allowed' });
         return json(res, 200, { ...(setup || {}), checking: !!setupRun });
       }
+      if (req.method === 'GET' && url.pathname === '/api/expiry-options') return json(res, 200, expiryOptions());
       if (url.pathname === '/api/ambivo' || url.pathname.startsWith('/api/ambivo/')) {
         if (!serverMode || !ambivoSessions) return json(res, 404, { error: 'Not found' });
         if (req.method === 'POST' && url.pathname === '/api/ambivo/sign-in') {
@@ -2431,7 +2511,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
           claude: mine.some((p) => !isCodex(p)) && ((await keys.has(user.id)) || ownLogin()),
           openai: mine.some(isCodex) && await openai.has(user.id),
         };
-        return json(res, 200, mine.map(({ events, ...p }) => ({ ...p, busy: busy.has(p.id), keyed: owns(user, p) && has[providerOf(p)] })));
+        return json(res, 200, mine.map(({ events, ...p }) => ({ ...withExpiry(p), busy: busy.has(p.id), keyed: owns(user, p) && has[providerOf(p)] })));
       }
       if (!id && req.method === 'POST') {
         // Room for a 10 MB brief file, sent as base64 in the JSON body.
@@ -2447,6 +2527,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         if (!name || (!description && !brief)) return json(res, 400, { error: 'Give the app a name and describe what it should do.' });
         const assistant = body.assistant === 'codex' ? 'codex' : 'claude';
         if (assistant === 'codex' && driver.kind === 'local') return json(res, 400, { error: 'Codex works in the hosted Dev Studio only. Choose Claude Code.' });
+        const ends = resolveExpiry(body.expires);
+        if (ends.error) return json(res, 400, { error: ends.error });
         if (notReady()) return json(res, 409, { error: notReady(), notReady: true });
         const provider = assistant === 'codex' ? 'openai' : 'claude';
         if (keyFrom(provider, body)) {
@@ -2458,6 +2540,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         const newId = randomBytes(6).toString('hex');
         // With a brief file the app is built in phases, and this first conversation is phase 0.
         await store.create({ id: newId, name, created: Date.now(), owner: { id: user.id, login: user.login }, ...(assistant === 'codex' ? { assistant } : {}),
+          expiresOn: ends.value, expiryPending: !!ends.value,
           ...(brief ? { phases: newPhases('working') } : {}) });
         // A token typed in for a project is laptop-only. On the server the stored, sandbox-checked
         // session is the only way in, so a page cannot hand the assistant another company's token.
@@ -2492,7 +2575,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
 
       if (!sub && req.method === 'GET') {
         const { phases, phasesError, ...rest } = p;
-        return json(res, 200, { ...rest, assistant: isCodex(p) ? 'codex' : 'claude', busy: busy.has(id), keyed: await keyed(p), share: await shareState(p), phases: phasesOut(p) });
+        return json(res, 200, { ...withExpiry(rest), assistant: isCodex(p) ? 'codex' : 'claude', busy: busy.has(id), keyed: await keyed(p), share: await shareState(p), phases: phasesOut(p) });
       }
       if (sub === 'share' && driver.kind === 'local') return json(res, 404, { error: 'Share links work in the hosted Dev Studio only.' });
       if (sub === 'share' && req.method === 'POST') {
@@ -2536,6 +2619,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
           await prepare(id);
           const refused = await aboutRefusal(id, 'Submitting for review');
           if (refused) return json(res, ...refused);
+          // Sent again with every submission. A failure shows on the project and does not stop the review.
+          if (p.expiresOn || p.expiryCore) await expiry.sync(id);
           const [code, out] = await reviews.submit(p, user);
           return json(res, code, out);
         }
@@ -2633,6 +2718,60 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         if (!MODELS.includes(model)) return json(res, 400, { error: 'Choose one of the listed models.' });
         await update(id, (rec) => { rec.limits = { phaseBudget: budget, model }; });
         return json(res, 200, { limits: projects[id].limits });
+      }
+      if (sub === 'installable' && req.method === 'GET') {
+        await prepare(id);
+        return json(res, 200, await installableState(driver, id));
+      }
+      if (sub === 'installable' && req.method === 'PUT') {
+        let body;
+        try { body = await readBody(req, 600_000); } catch { return json(res, 400, { error: 'The app icons are too large.' }); }
+        if (typeof body?.on !== 'boolean') return json(res, 400, { error: 'Choose on or off.' });
+        if (busy.has(id)) return json(res, 409, { error: 'The assistant is working. Change this when it finishes.' });
+        // Held while the files change, so a message sent meanwhile waits instead of editing the same page.
+        busy.add(id);
+        try {
+          await prepare(id);
+          const [code, out] = await setInstallable({ driver, id, name: p.name, on: body.on, icons: body.icons });
+          // Saved now, like a brief: another server must not restore the files as they were before.
+          if (code === 200 && files) files.save(id).catch((err) => log(`project ${id}: saving files: ${err.message}`));
+          return json(res, code, out);
+        } finally {
+          busy.delete(id);
+          touch(id);
+          const waiting = queued.get(id);
+          queued.delete(id);
+          if (waiting?.length && !(projects[id].phases && !projects[id].phases.active)) turn(id, portPrompt(projects[id], waiting.join('\n\n')));
+          else emit(id, { kind: 'idle' });
+        }
+      }
+      if (sub === 'expiry' && req.method === 'GET') {
+        // What Ambivo holds, read into the project. Nothing is written to Ambivo.
+        await expiry.refresh(id, { start: url.searchParams.get('start') === '1' }).catch((err) => log(`project ${id}: reading the expiry date: ${err.message}`));
+        await endShare(projects[id]);
+        const read = projects[id];
+        return json(res, 200, { expiresOn: read.expiresOn ?? null, expiry: expiryView(read), share: await shareState(read) });
+      }
+      if (sub === 'expiry' && req.method === 'PUT') {
+        const body = await readBody(req, 1000);
+        // A body without the choice must not clear a date.
+        if (!body || body.expires === undefined || body.expires === '') return json(res, 400, { error: 'Choose when the app expires.' });
+        const ends = resolveExpiry(body.expires);
+        if (ends.error) return json(res, 400, { error: ends.error });
+        const before = await freshProject(id);
+        // "Never" over a project that never had a date is not a removal. Ambivo may hold a date the builder has
+        // not seen (an imported app, or Ambivo did not answer when the dialog opened), so it is read instead.
+        if (!ends.value && !before.expiresOn && !before.expiryPending && !before.expiryCore?.mayHold) {
+          await expiry.refresh(id, { start: true }).catch((err) => log(`project ${id}: reading the expiry date: ${err.message}`));
+          await endShare(projects[id]);
+        } else {
+          await update(id, (rec) => { rec.expiresOn = ends.value; rec.expiryPending = true; if (rec.expiryCore) rec.expiryCore.problem = null; });
+          await endShare(projects[id]);
+          // Sent now when the app is registered; review, deploy links and publishing send it again.
+          await expiry.sync(id);
+        }
+        const saved = projects[id];
+        return json(res, 200, { expiresOn: saved.expiresOn ?? null, expiry: expiryView(saved), share: await shareState(saved) });
       }
       if (sub === 'datamodel' && req.method === 'GET') {
         // The files are read in the container; a project stopped while idle is started first.
@@ -2822,5 +2961,5 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     }
   }
 
-  return { handler, projects, store, shares: share, importLinks, busy, previewOk, stopIdle, lastActive, restoreShares, partnerSource, accessToken };
+  return { handler, projects, store, shares: share, importLinks, busy, previewOk, stopIdle, lastActive, restoreShares, expireShares, partnerSource, accessToken };
 }
