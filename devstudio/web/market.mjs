@@ -38,6 +38,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { startSignIn, finishSignIn, signOut as ambivoSignOut, jwtTenant } from './ambivo-signin.mjs';
 import { jobsFromFile, secretProblem, coreCall } from './appjobs.mjs';
+import { isExpired, expiredText, notTakenText } from './expiry.mjs';
 import { objectsFromInstallFile, reachesOutside } from './deploy.mjs';
 import { parseTar } from './github.mjs';
 import { fingerprint } from './fingerprint.mjs';
@@ -203,7 +204,7 @@ const categoriesOf = (body) => {
 /**
  * @param deps.app  getProject(id), ownerId(project), ambivoSession(uid), prepare(id), sh(id, cmd), isBusy(id),
  *                  aboutRefusal(id), certificateRefusal(id, {appKey, appVersion}), runReviewed(sha, short, argv, env, {key}),
- *                  update(id, fn), emit(id, event), publicUrl
+ *                  update(id, fn), emit(id, event), publicUrl, expiryGate(id, {appId, fresh}) (expiry.mjs)
  */
 export function createMarket({ stateObjects, sessions, pending, config, fetchImpl = fetch, log = console.log, app }) {
   const readJson = async (key) => {
@@ -241,6 +242,12 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
     if (rec?.access === 'private') return notListed;
     return null;
   }
+
+  // An app past its end date, or whose date Ambivo does not have, is not installed. The admin reads why.
+  const clientRefusal = (blocked) => (blocked.why === 'expired'
+    ? [410, { error: expiredText(blocked.expiresOn, 'Ask the app\'s maker.'), expired: true }]
+    : [409, { error: 'This app cannot be installed yet. Ask the app\'s maker.' }]);
+  const appIdIn = (text) => { try { return String(JSON.parse(text).app_id || ''); } catch { return ''; } };
 
   /** The partner's Ambivo session for this project, or a refusal. */
   async function partnerSession(project) {
@@ -290,6 +297,8 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
       try { ok = new URL(u).protocol === 'https:'; } catch { ok = false; }
       if (!ok) return [400, { error: `Each screenshot must be a link that starts with https://. Check ${u.slice(0, 80)}.` }];
     }
+    const expired = (on) => [409, { error: expiredText(on, 'Change or remove the date, then publish.'), expired: true }];
+    if (isExpired(project)) return expired(project.expiresOn);
     if (app.isBusy(id)) return [409, { error: 'The assistant is working. Publish when it finishes.' }];
     const ps = await partnerSession(project);
     if (ps.error) return ps.error;
@@ -324,6 +333,11 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
     const jobs = frozenJobs === null ? null : jobsFromFile(frozenJobs);
     if (frozenJobs !== null && !jobs) return [409, { error: 'The app\'s src/install/app-jobs.json cannot be read. Ask the assistant to fix it.' }];
 
+    // An app with an end date is listed only when Ambivo has that date.
+    const blocked = await app.expiryGate(id, { appId: appIdIn(frozenCfg), appKey });
+    if (blocked?.why === 'expired') return expired(blocked.expiresOn);
+    if (blocked) return [409, { error: `The app was not published. ${notTakenText(blocked, 'publish again')}`, expiry: true }];
+
     // One version, one set of code. Publishing the same code again only sends the listing again.
     const kept = await readJson(metaKey(id, version));
     if (kept && kept.codeSha256 !== cert.codeSha256) {
@@ -336,7 +350,7 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
     if (!kept) {
       await stateObjects.put(tarKey(id, version), reviewed.body, { contentType: 'application/x-tar' });
       await putJson(metaKey(id, version), {
-        projectId: id, appKey, appVersion: version, codeSha256: cert.codeSha256, certificate: cert.certificate, objects: frozen.objects,
+        projectId: id, appId: appIdIn(frozenCfg), appKey, appVersion: version, codeSha256: cert.codeSha256, certificate: cert.certificate, objects: frozen.objects,
         ...(jobs ? { jobsAppKey: jobs.appKey, jobs: jobs.jobs, secrets: jobs.secrets } : {}),
         publisherTenantId: ps.tenantId, ownerLogin: user.login || '', created: Date.now(),
       });
@@ -426,7 +440,7 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
   const shown = (meta) => ({ email: meta.email, company: meta.tenantName, until: meta.until, appName: meta.appName,
     publisher: meta.publisher, appVersion: meta.appVersion, installedVersion: meta.installedVersion ?? null,
     summary: meta.summary || '', objects: meta.objects || [], jobs: meta.jobs || [], secrets: meta.secrets || [],
-    quota: meta.quota || null });
+    quota: meta.quota || null, expiresOn: meta.expiresOn || null });
 
   async function info(listingId, visit) {
     if (!LISTING_ID_RE.test(String(listingId))) return badListing;
@@ -464,6 +478,9 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
     const s = { fetchImpl, apiUrl: session.apiUrl, token: session.token };
     const b = await approvedBundle(s, listingId);
     if (b.error) { await end(session); return b.error; }
+    const blocked = await app.expiryGate(b.projectId, { appId: b.meta.appId, fresh: false });
+    if (blocked) { await end(session); return clientRefusal(blocked); }
+    const project = await app.getProject(b.projectId);
     let isPro = false;
     try {
       const r = await fetchImpl(new URL('user/tenant/plan', session.apiUrl), { headers: { Authorization: `Bearer ${session.token}` } });
@@ -498,7 +515,7 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
       email: session.email, tenantName: session.tenantName, until,
       appName: b.listing.name || b.meta.appKey, summary: b.listing.summary || '', publisher: b.listing.publisher_company_name || '',
       appVersion: b.version, installedVersion, objects: b.meta.objects || [], jobs: b.meta.jobs || [], secrets: b.meta.secrets || [],
-      quota: quotaShown(q.check),
+      quota: quotaShown(q.check), expiresOn: project?.expiresOn || null,
     };
     await sessions.save(key, JSON.stringify({ token: session.token, apiUrl: session.apiUrl, connectionId: session.connectionId, tenantId: session.tenantId }), meta);
     log(`market ${listingId}: ${session.email} of ${session.tenantName} signed in and passed the checks`);
@@ -739,6 +756,8 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
       b = await approvedBundle(core, listingId);
       if (b.error) return b.error;
       if (b.version !== meta.appVersion) return [409, { error: `Version ${b.version} was approved since you signed in. Sign in again to install it.`, restart: true }];
+      const blocked = await app.expiryGate(b.projectId, { appId: b.meta.appId, fresh: false });
+      if (blocked) return clientRefusal(blocked);
       // Check the limit again: the company may have added custom objects since the admin signed in.
       const q = await installCheck(core, listingId, b.meta.objects);
       if (q.error) return [502, { error: 'Ambivo could not check your custom object limit. Try again in a few minutes.' }];

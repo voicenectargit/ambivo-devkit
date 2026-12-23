@@ -273,6 +273,37 @@
   </form>
 </dialog>
 
+<dialog class="am" id="expiryDialog">
+  <form method="dialog" id="expiryForm">
+    <h3>Expiry date</h3>
+    <p>After this date the app stops for its users. Its data is kept. You can change the date at any time.</p>
+    <p id="expiryState" hidden></p>
+    <label>Expires
+      <select id="expirySelect">
+        <option value="never">Never</option>
+        <option value="3m">3 months</option>
+        <option value="6m">6 months</option>
+        <option value="1y">1 year</option>
+        <option value="2y">2 years</option>
+        <option value="date">Pick a date</option>
+      </select>
+    </label>
+    <label id="expiryDateRow" hidden>Last day the app works<input id="expiryDate" type="date" /></label>
+    <p id="expiryNote" hidden></p>
+    <div class="err" id="expiryErr" role="alert"></div>
+    <div class="row"><button type="button" class="text" id="expiryCancel">Close</button><button id="expirySave">Save</button></div>
+  </form>
+</dialog>
+
+<dialog class="am" id="installDialog">
+  <form method="dialog">
+    <h3>Install on devices</h3>
+    <p id="installText" aria-live="polite"></p>
+    <p class="hint">The app still needs internet. After a change, share the app again. Review it again before you deploy or publish.</p>
+    <div class="err" id="installErr" role="alert"></div>
+    <div class="row"><button type="button" class="text" id="installClose">Close</button><button type="button" id="installGo" hidden></button></div>
+  </form>
+</dialog>
 <dialog class="am" id="limitsDialog">
   <form method="dialog" id="limitsForm">
     <h3>Spending limit</h3>
@@ -484,6 +515,21 @@
       <small>A PDF, Word (DOCX), Markdown or text file, up to 10 MB. With a brief, the app is built in phases. You approve each phase before the next one starts.</small>
       <input name="briefFile" type="file" accept=".pdf,.docx,.md,.txt" />
     </label>
+    <label>Expires
+      <small>Choose a date for an app with a short purpose. The app stops after it.</small>
+      <select id="newExpires">
+        <option value="never">Never</option>
+        <option value="3m">3 months</option>
+        <option value="6m">6 months</option>
+        <option value="1y">1 year</option>
+        <option value="2y">2 years</option>
+        <option value="date">Pick a date</option>
+      </select>
+    </label>
+    <label id="newExpiryDateRow" hidden>Last day the app works
+      <input id="newExpiryDate" type="date" />
+    </label>
+    <p id="newExpiryNote" hidden></p>
     <label>Assistant
       <small>The coding assistant that builds your app. Each uses your own key.</small>
       <select name="assistant" id="newAssistant">
@@ -590,6 +636,12 @@ async function loadList() {
       counts.textContent = `${s.objects} object${s.objects === 1 ? '' : 's'} · ${s.fields} field${s.fields === 1 ? '' : 's'}`;
       li.append(counts);
     }
+    if (p.expiresOn || p.expiry?.inForce === false) {
+      const ends = document.createElement('small');
+      ends.textContent = !p.expiresOn ? 'Old expiry date not removed yet'
+        : `${p.expiry?.expired ? 'Expired' : 'Expires'} ${sayDay(p.expiresOn)}`;
+      li.append(ends);
+    }
     li.onclick = () => open(p.id);
     $('#list').append(li);
   }
@@ -617,12 +669,14 @@ function showNew() {
   if (me?.local) { $('#newAssistant').value = 'claude'; $('#newAssistant').closest('label').hidden = true; }
   $('#newAssistant').onchange = showKey;
   showKey();
+  wireExpiry($('#newExpires'), $('#newExpiryDateRow'), $('#newExpiryDate'), $('#newExpiryNote'));
   showSignIn();
   $('#main form').onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
     const file = f.briefFile;
     delete f.briefFile;
+    f.expires = expiryChoice($('#newExpires'), $('#newExpiryDate'));
     $('#newErr').textContent = '';
     try {
       if (file && file.size) {
@@ -979,11 +1033,11 @@ async function open(id) {
   if (seq !== openSeq) return;
   source?.close();
   $('#main').innerHTML = `
-    <header><div class="ws-title"><h2></h2><small id="wsSub"></small></div>
+    <header><div class="ws-title"><h2></h2><small id="wsSub"></small><small id="wsExpiry" hidden></small></div>
       <nav class="ws-actions" aria-label="App actions">
         <a class="text" id="preview" target="_blank" rel="noopener">Preview</a>${me?.local ? '' : '<button class="text" id="share"></button>'}
         <div class="menu"><button type="button" aria-haspopup="menu" aria-expanded="false">App</button><div class="menu-list" role="menu" hidden>
-          <button type="button" role="menuitem" id="model">Data model</button><button type="button" role="menuitem" id="jobs">Jobs</button><button type="button" role="menuitem" id="guide">User guide</button><button type="button" role="menuitem" id="limits">Spending limit</button><button type="button" role="menuitem" id="dl">Download zip</button><hr /><button type="button" role="menuitem" class="danger-text" id="del">Delete</button>
+          <button type="button" role="menuitem" id="model">Data model</button><button type="button" role="menuitem" id="jobs">Jobs</button><button type="button" role="menuitem" id="guide">User guide</button><button type="button" role="menuitem" id="limits">Spending limit</button><button type="button" role="menuitem" id="ends">Expiry date</button><button type="button" role="menuitem" id="install">Install on devices</button><button type="button" role="menuitem" id="dl">Download zip</button><hr /><button type="button" role="menuitem" class="danger-text" id="del">Delete</button>
         </div></div>
         <div class="menu"><button type="button" aria-haspopup="menu" aria-expanded="false">Release</button><div class="menu-list" role="menu" hidden>
           <button type="button" role="menuitem" id="review">Review</button>${me?.mode === 'server' ? '<button type="button" role="menuitem" id="deploy">Deploy</button><button type="button" role="menuitem" id="market">Publish</button>' : ''}${me?.canPush ? '<button type="button" role="menuitem" id="push">Push to GitHub</button>' : ''}
@@ -1004,6 +1058,10 @@ async function open(id) {
   $('#model').onclick = () => showDataModel(id);
   $('#jobs').onclick = () => showJobs(id);
   $('#limits').onclick = () => editLimits(id, p);
+  $('#ends').onclick = () => editExpiry(id, p);
+  $('#install').onclick = () => editInstall(id, p);
+  showExpiry(p);
+  readExpiry(id, p);
   $('#guide').onclick = () => showGuide(id);
   $('#preview').href = `/api/projects/${id}/preview`;
   $('#del').onclick = () => deleteApp(id, p);
@@ -1014,6 +1072,7 @@ async function open(id) {
   $('#deploy')?.addEventListener('click', () => deployApp(id));
   $('#market')?.addEventListener('click', () => marketApp(id));
   $('#review')?.addEventListener('click', () => reviewApp(id));
+  for (const d of [$('#deployDialog'), $('#marketDialog'), $('#reviewDialog')]) d.onclose = () => { if (current === id && (p.expiresOn || p.expiry?.text)) refreshExpiry(id, p); };
   $('#rekey')?.addEventListener('click', async () => {
     try { await askForKey(providerOf(p)); } catch (e) { add({ kind: 'error', text: e.message }); }
   });
@@ -1241,6 +1300,81 @@ async function deleteApp(id, p) {
   dlg.showModal();
 }
 
+// ---- the app's end date ---------------------------------------------------------------------
+const sayDay = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
+/** The "Expires" choice: shows the date field or the date a preset gives. Dev Studio counts the dates. */
+function wireExpiry(select, row, input, note) {
+  let options = null;
+  const draw = () => {
+    row.hidden = select.value !== 'date';
+    // A hidden field must not stop the form: an expired app's old date is before today.
+    input.disabled = select.value !== 'date';
+    input.required = select.value === 'date';
+    const day = options?.presets[select.value];
+    note.hidden = !day;
+    note.textContent = day ? `The app works until the end of ${sayDay(day)}, UTC.` : '';
+  };
+  select.onchange = draw;
+  draw();
+  api('/api/expiry-options').then((o) => { options = o; input.min = o.today; input.max = o.max; draw(); }).catch(() => {});
+}
+const expiryChoice = (select, input) => (select.value === 'date' ? input.value : select.value);
+
+/** The line under the app's name, and the list's line. */
+function showExpiry(p) {
+  const el = $('#wsExpiry'); if (!el) return;
+  el.textContent = p.expiry?.text || '';
+  el.hidden = !p.expiry?.text;
+}
+/** The date Ambivo holds, read into the open project. `start` may wake a stopped project to find it. */
+async function readExpiry(id, p, start = false) {
+  const r = await api(`/api/projects/${id}/expiry${start ? '?start=1' : ''}`).catch(() => null);
+  if (!r || current !== id) return;
+  const changed = p.expiresOn !== r.expiresOn || p.expiry?.text !== r.expiry.text;
+  Object.assign(p, { expiresOn: r.expiresOn, expiry: r.expiry });
+  if (!changed) return;
+  shareState = r.share; showShareButton(); showExpiry(p); loadList();
+}
+
+async function refreshExpiry(id, p) {
+  const fresh = await api(`/api/projects/${id}`).catch(() => null);
+  if (!fresh || current !== id) return;
+  Object.assign(p, { expiresOn: fresh.expiresOn, expiry: fresh.expiry });
+  showExpiry(p); loadList();
+}
+
+function editExpiry(id, p) {
+  const dlg = $('#expiryDialog'), err = $('#expiryErr'), select = $('#expirySelect'), input = $('#expiryDate'), state = $('#expiryState');
+  const fill = () => {
+    select.value = p.expiresOn ? 'date' : 'never';
+    input.value = p.expiresOn || '';
+    state.textContent = p.expiry?.text || ''; state.hidden = !state.textContent;
+    wireExpiry(select, $('#expiryDateRow'), input, $('#expiryNote'));
+  };
+  fill();
+  err.textContent = '';
+  // Save waits for Ambivo's date, so a choice is never saved over one the builder has not seen.
+  $('#expirySave').disabled = true;
+  readExpiry(id, p, true).then(() => { if (current !== id) return; fill(); $('#expirySave').disabled = false; });
+  $('#expiryCancel').onclick = () => dlg.close();
+  $('#expiryForm').onsubmit = async (e) => {
+    e.preventDefault();
+    err.textContent = ''; $('#expirySave').disabled = true;
+    try {
+      const r = await api(`/api/projects/${id}/expiry`, { method: 'PUT', body: JSON.stringify({ expires: expiryChoice(select, input) }) });
+      Object.assign(p, { expiresOn: r.expiresOn, expiry: r.expiry });
+      shareState = r.share; showShareButton(); showExpiry(p); loadList();
+      // Stay open while Ambivo does not have the choice, so the reason is read. Also when "Never" was saved
+      // and Ambivo turned out to hold a date: the dialog then shows that date.
+      if (r.expiry.inForce && !(select.value === 'never' && r.expiresOn)) return dlg.close();
+      if (r.expiry.inForce) fill();
+      state.textContent = r.expiry.text; state.hidden = false;
+    } catch (ex) { err.textContent = ex.message; }
+    $('#expirySave').disabled = false;
+  };
+  dlg.showModal();
+}
+
 async function editLimits(id, p) {
   const dlg = $('#limitsDialog'), err = $('#limitsErr');
   const lim = p.limits || {};
@@ -1259,6 +1393,46 @@ async function editLimits(id, p) {
   dlg.showModal();
 }
 let limitsNow = null;
+
+// The app's icon: its first letter on a colored square, drawn here so the server needs no image library.
+function appIcon(name, size) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  g.fillStyle = '#5b47e0';
+  g.fillRect(0, 0, size, size);
+  g.fillStyle = '#ffffff';
+  g.font = `600 ${size / 2}px system-ui, sans-serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(([...(name || '').trim()][0] || 'A').toUpperCase(), size / 2, size / 2);
+  return c.toDataURL('image/png').split(',')[1];
+}
+
+async function editInstall(id, p) {
+  const dlg = $('#installDialog'), text = $('#installText'), err = $('#installErr'), go = $('#installGo');
+  let on = false;
+  const show = () => {
+    text.textContent = on
+      ? 'On. People can install this app from their browser. If you turn it off, apps already installed stay on their devices.'
+      : 'Off. Turn it on so people can install this app on a phone or computer from their browser.';
+    go.textContent = on ? 'Turn off' : 'Turn on';
+    go.hidden = false; go.disabled = false;
+  };
+  text.textContent = 'Checking the app...'; err.textContent = ''; go.hidden = true;
+  $('#installClose').onclick = () => dlg.close();
+  go.onclick = async () => {
+    go.disabled = true; err.textContent = '';
+    try {
+      const body = on ? { on: false } : { on: true, icons: { 192: appIcon(p.name, 192), 512: appIcon(p.name, 512) } };
+      on = (await api(`/api/projects/${id}/installable`, { method: 'PUT', body: JSON.stringify(body) })).on;
+      show();
+    } catch (ex) { err.textContent = ex.message; go.disabled = false; }
+  };
+  dlg.showModal();
+  try { on = (await api(`/api/projects/${id}/installable`)).on; show(); }
+  catch (ex) { text.textContent = ''; err.textContent = ex.message; }
+}
 
 // ---- data model ----------------------------------------------------------------------------
 // The app's custom objects as boxes, each link an arrow from the object that holds the field to the

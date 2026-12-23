@@ -11,6 +11,7 @@
 //                      and publishes it again. Returns 'present', 'restored' or 'none' (no copy saved).
 //   remove(id)         the whole <dir>/<id>/ folder, and shares/<id>.tar.gz. Caddy then answers
 //                      "This link is not active."
+//   ids()              the projects with a share folder on this host (app.mjs expireShares).
 //   serve(...)         laptop mode only: the same files at http://s-<id>.localhost:<port>/. On a server
 //                      Caddy serves them (infra/core/Caddyfile, the "share" snippet) from the same folder,
 //                      mounted read-only.
@@ -169,6 +170,11 @@ export function createShares({ dir, driver, fetchImpl = fetch, apiUrl = 'https:/
     return existsSync(join(current(id), 'index.html'));
   }
 
+  /** The projects with a share folder on this host. */
+  function ids() {
+    return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  }
+
   // ---- laptop mode: serve http://s-<id>.localhost:<port>/ ----------------------------------------
 
   function notActive(res) {
@@ -227,5 +233,5 @@ export function createShares({ dir, driver, fetchImpl = fetch, apiUrl = 'https:/
     return res.end(req.method === 'HEAD' ? undefined : readFileSync(file));
   }
 
-  return { dir, build, publish, save, restore, remove, exists, serve };
+  return { dir, build, publish, save, restore, remove, exists, ids, serve };
 }

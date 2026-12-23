@@ -32,6 +32,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { startSignIn, finishSignIn, signOut as ambivoSignOut } from './ambivo-signin.mjs';
 import { jobsFromFile, secretProblem, coreCall } from './appjobs.mjs';
+import { isExpired, expiredText, notTakenText } from './expiry.mjs';
 
 export const DEPLOY_LINK_MS = 7 * 24 * 3600 * 1000;
 export const DEPLOY_SESSION_MS = 30 * 60 * 1000;   // how long a signed-in admin has to click Install
@@ -64,7 +65,8 @@ export const reachesOutside = (source) => /(['"`])\.\.\//.test(String(source));
 /**
  * @param deps.app  what Dev Studio lends: getProject(id), runIn(id, argv, env), prepare(id), sh(id, cmd),
  *                  isBusy(id), setBusy(id, on), update(id, fn), emit(id, event), publicUrl,
- *                  aboutRefusal(id), certificateRefusal(id, {appKey, appVersion}): [status, body] or null
+ *                  aboutRefusal(id), certificateRefusal(id, {appKey, appVersion}): [status, body] or null,
+ *                  expiryGate(id, {appId, fresh}): null, or why the app may not go to a client (expiry.mjs)
  */
 export function createDeploy({ stateObjects, sessions, pending, config, fetchImpl = fetch, log = console.log, app }) {
   const readJson = async (key) => {
@@ -76,9 +78,17 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
 
   // ---- the partner's side ---------------------------------------------------------------------
 
+  // What a client's admin reads. The builder's reasons stay with the builder.
+  const ended = (on) => [410, { error: expiredText(on, 'Ask the partner who sent this link.'), expired: true }];
+  const notReady = [409, { error: 'This app cannot be installed yet. Ask the partner who sent this link.' }];
+  const appIdIn = (text) => { try { return String(JSON.parse(text).app_id || ''); } catch { return ''; } };
+  const appKeyIn = (text) => { try { return String(JSON.parse(text).app_key || ''); } catch { return ''; } };
+
   /** Make a link for this project. Answers [status, body]. */
   async function mint(project, user) {
     const id = project.id;
+    const expired = (on) => [409, { error: expiredText(on, 'Change or remove the date, then make a link.'), expired: true }];
+    if (isExpired(project)) return expired(project.expiresOn);
     if (app.isBusy(id)) return [409, { error: 'The assistant is working. Make the link when it finishes, so it installs the finished app.' }];
     await app.prepare(id);
     let cfgText, installSrc;
@@ -116,13 +126,17 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     if (reachesOutside(frozenSrc)) {
       return [409, { error: 'The install step uses files outside src/install, so it cannot be sent as a link. Ask the assistant to keep everything it needs in src/install.' }];
     }
+    // An app with an end date gets a link only when Ambivo has that date.
+    const blocked = await app.expiryGate(id, { appId: appIdIn(frozenCfg), appKey: appKeyIn(frozenCfg) });
+    if (blocked?.why === 'expired') return expired(blocked.expiresOn);
+    if (blocked) return [409, { error: `The deploy link was not made. ${notTakenText(blocked, 'make the link again')}`, expiry: true }];
     const secret = randomBytes(32).toString('base64url');
     const hash = hashOf(secret);
     const short = hash.slice(0, 16);
     const now = Date.now();
     const rec = {
       projectId: id, ownerId: String(user.id), ownerLogin: user.login || '', appName: project.name,
-      appVersion: frozen.appVersion, objects: frozen.objects, codeSha256: cert.codeSha256, certificate: cert.certificate, created: now, exp: now + DEPLOY_LINK_MS, status: 'open',
+      appId: appIdIn(frozenCfg), appVersion: frozen.appVersion, objects: frozen.objects, codeSha256: cert.codeSha256, certificate: cert.certificate, created: now, exp: now + DEPLOY_LINK_MS, status: 'open',
       ...(frozenJobsParsed ? { appKey: frozenJobsParsed.appKey, jobs: frozenJobsParsed.jobs, secrets: frozenJobsParsed.secrets } : {}),
     };
     await putJson(linkKey(hash), rec, { ifNoneMatch: '*' });
@@ -174,7 +188,9 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     if (rec.status === 'done') return { error: [410, { error: 'This link was used. The app is installed.', used: true }] };
     if (rec.status === 'revoked') return { error: [410, { error: 'This link was stopped. Ask for a new one.' }] };
     if (rec.exp <= Date.now()) return { error: [410, { error: 'This link has ended. Ask for a new one.' }] };
-    return { hash, ...got };
+    const project = await app.getProject(rec.projectId);
+    if (isExpired(project)) { await forgetSession(hash); return { error: ended(project.expiresOn) }; }
+    return { hash, ...got, expiresOn: project?.expiresOn || null };
   }
 
   async function info(secret) {
@@ -183,7 +199,7 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     const s = await sessionInfo(l.hash);
     return [200, { appName: l.rec.appName, appVersion: l.rec.appVersion, objects: l.rec.objects, partner: l.rec.ownerLogin,
       jobs: l.rec.jobs ?? [], secrets: l.rec.secrets ?? [],
-      exp: l.rec.exp, status: l.rec.status, ...(s ? { signedIn: s } : {}) }];
+      exp: l.rec.exp, status: l.rec.status, expiresOn: l.expiresOn, ...(s ? { signedIn: s } : {}) }];
   }
 
   async function tryOnce(hash) {
@@ -318,6 +334,9 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     const id = l.rec.projectId;
     if (!(await app.getProject(id))) return [410, { error: 'This app was deleted in Dev Studio. Ask the partner for a new link.' }];
     if (app.isBusy(id)) return [409, { error: 'The partner is changing the app right now. Try again in a few minutes.' }];
+    // The date may have changed since the link was made.
+    const blocked = await app.expiryGate(id, { appId: l.rec.appId, fresh: false });
+    if (blocked) return blocked.why === 'expired' ? ended(blocked.expiresOn) : notReady;
     // Claim the link, so a second click or a second tab cannot install twice.
     try { await putJson(linkKey(l.hash), { ...l.rec, status: 'installing', started: Date.now() }, { ifMatch: l.etag }); }
     catch { return [409, { error: 'The app is being installed right now. Wait for it to finish.' }]; }

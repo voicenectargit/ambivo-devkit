@@ -76,11 +76,16 @@ if (partnerSource) console.log(config.partnerProg.notify.on
   : 'access: no access emails (DEVSTUDIO_PARTNERPROG_NOTIFY is not on)');
 const access = createAccess({ objects, dataDir: config.data, lookup: github ? (name, token) => github.lookup(name, token) : null, source: partnerSource });
 access.backfill().then((n) => n && console.log(`access: ${n} entries now matched by GitHub id`), (err) => console.error(`access backfill: ${err.message}`));
-const { handler, stopIdle, restoreShares, accessToken } = createApp({ config, driver, keys, openaiKeys, github, ambivoSessions, githubTokens, ambivoPending, deploySessions, deployPending, projectStore, files, access, partnerSource, objects });
+const { handler, stopIdle, restoreShares, expireShares, accessToken } = createApp({ config, driver, keys, openaiKeys, github, ambivoSessions, githubTokens, ambivoPending, deploySessions, deployPending, projectStore, files, access, partnerSource, objects });
 // Save and stop project containers nobody has used for config.idleMinutes (default 30).
 if (config.idleMinutes > 0) {
   setInterval(() => stopIdle().catch((err) => console.error(`idle stop: ${err.message}`)), 5 * 60_000).unref();
 }
+// Turn off the share link of an app whose end date has passed. The date is a UTC day, so a link stops
+// within a minute after it ends.
+const expire = () => expireShares().then((n) => n && console.log(`shares: ${n} expired links turned off`), (err) => console.error(`shares expiry: ${err.message}`));
+expire();
+setInterval(expire, 60_000).unref();
 const server = http.createServer(handler).listen(config.port, config.host, () => {
   // Without an id a list item matches by name, which a renamed GitHub account frees for someone else.
   // Terraform refuses such a list; a hand-made settings file does not, so say it here.
