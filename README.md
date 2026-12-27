@@ -20,7 +20,7 @@ There are four ways to build. We recommend Docker.
 | --- | --- | --- |
 | [The Docker image](#start-with-the-docker-image) | Your computer, in a container | Most of the time. Free. Dev Studio in your browser, VS Code, WebStorm or the terminal |
 | [Claude Code without Docker](#or-build-without-docker) | Your computer | You already use Claude Code and Node. Free |
-| [Private hosted Dev Studio](https://www.ambivo.com/documentation/guides/dev-studio#hosted) | A server for your team only, run by Ambivo | You want Ambivo to host Dev Studio for you. Paid. Coming in December 2026 |
+| [Private hosted Dev Studio](https://www.ambivo.com/documentation/guides/dev-studio#hosted) | A server for your team only, run by Ambivo | You want Ambivo to host Dev Studio for you. Paid. Coming soon |
 | [Shared hosted Dev Studio](https://www.ambivo.com/documentation/guides/dev-studio#hosted) | Ambivo's shared server, in your browser | You want to try Dev Studio, or show a demo. It may be removed at any time |
 
 ## Two kinds of Ambivo app
