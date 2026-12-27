@@ -203,7 +203,7 @@ function checkInstall(root) {
 }
 
 // A standalone app's scheduled jobs: src/install/app-jobs.json (the ambivo-app-jobs skill).
-const JOB_TYPES = ['http_pull', 'http_push', 'reminder', 'email_digest', 'housekeeping', 'app_webhook'];
+const JOB_TYPES = ['http_pull', 'http_push', 'reminder', 'email_digest', 'housekeeping', 'app_webhook', 'db_pull'];
 const JOB_KEY = /^[a-z][a-z0-9_]{1,39}$/;
 const SECRET_NAME = /^[A-Z][A-Z0-9_]{1,63}$/;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -377,10 +377,34 @@ function configProblems(type, cfg, key, objects, secrets) {
     for (const c of f) if (!FILTER_OPS.includes(c?.op)) p('jobs-filter', `filter op ${JSON.stringify(c?.op)} must be one of: ${FILTER_OPS.join(' ')}.`);
     fieldsOn(coll, f.map((c) => c?.field), 'filter');
   };
-  if (type === 'http_pull') {
+  if (type === 'db_pull') {
+    for (const k of ['password', 'uri', 'connection_string', 'query', 'sql']) {
+      if (k in cfg) p('jobs-db-secret', `config.${k} is not allowed. Name the table, and name the password's secret in password_secret.`);
+    }
+    if (!['postgres', 'mysql', 'mongodb'].includes(cfg.engine)) p('jobs-config', 'engine must be postgres, mysql or mongodb.');
+    const host = String(cfg.host ?? '').toLowerCase();
+    if (!publicHttpsHost(`https://${host}/`) || /[/:]/.test(host)) p('jobs-url', 'host must be the database\'s public host name, like db.example.com.');
+    for (const k of ['database', 'username', 'table']) if (typeof cfg[k] !== 'string' || !cfg[k].trim()) p('jobs-config', `${k} is required.`);
+    if (!secrets.has(cfg.password_secret)) p('jobs-secret-unknown', `password_secret names ${JSON.stringify(cfg.password_secret)}, which is not in "secrets".`);
+    else if (secrets.get(cfg.password_secret) !== host) p('jobs-secret-host', `secret ${cfg.password_secret} is for ${secrets.get(cfg.password_secret)}, but the database's host is ${host}. They must be the same.`);
+  }
+  if (type === 'http_pull' && cfg.paging !== undefined && cfg.paging !== null) {
+    const pg = cfg.paging;
+    const name = (v) => typeof v === 'string' && /^[A-Za-z0-9_.$[\]-]{1,60}$/.test(v);
+    const path = (v) => typeof v === 'string' && /^[A-Za-z0-9_$-]+(\.[A-Za-z0-9_$-]+)*$/.test(v);
+    if (!['page', 'offset', 'cursor', 'next_url'].includes(pg?.type)) p('jobs-paging', 'paging.type must be page, offset, cursor or next_url.');
+    else {
+      if (pg.type !== 'next_url' && !name(pg.param)) p('jobs-paging', 'paging.param is the name of the request parameter, like page.');
+      if (['cursor', 'next_url'].includes(pg.type) && !path(pg.next_path)) p('jobs-paging', 'paging.next_path says where the reply names the next page.');
+      if (pg.size_param !== undefined && !name(pg.size_param)) p('jobs-paging', 'paging.size_param is the name of a request parameter.');
+      if (pg.size !== undefined && !(Number.isInteger(pg.size) && pg.size >= 1 && pg.size <= 1000)) p('jobs-paging', 'paging.size is a whole number from 1 to 1000.');
+      if (pg.in === 'body' && String(cfg.method || 'GET').toUpperCase() !== 'POST') p('jobs-paging', 'paging.in "body" needs method POST.');
+    }
+  }
+  if (type === 'http_pull' || type === 'db_pull') {
     const t = objectOf('target_collection');
     const fm = cfg.field_map;
-    if (!fm || typeof fm !== 'object' || Array.isArray(fm) || !Object.keys(fm).length) p('jobs-config', 'field_map must map the object\'s fields to paths in each fetched item.');
+    if (!fm || typeof fm !== 'object' || Array.isArray(fm) || !Object.keys(fm).length) p('jobs-config', 'field_map must map the object\'s fields to paths in each fetched item, or to columns.');
     else {
       fieldsOn(t, Object.keys(fm), 'field_map', { write: true });
       if (!(cfg.upsert_key in fm)) p('jobs-config', 'upsert_key must be one of the field_map fields. It finds the record to update.');

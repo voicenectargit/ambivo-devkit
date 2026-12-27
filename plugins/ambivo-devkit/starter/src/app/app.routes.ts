@@ -12,6 +12,12 @@ export const routes: Routes = [
     canActivate: [signedInGuard],
     loadComponent: () => import('./home/home.page').then((m) => m.HomePage),
   },
+  {
+    path: 'data',
+    title: $localize`Download data`,
+    canActivate: [signedInGuard],
+    loadComponent: () => import('./export/download-data.page').then((m) => m.DownloadDataPage),
+  },
   // The app's own pages go here, each with canActivate: [signedInGuard].
   {
     path: '',

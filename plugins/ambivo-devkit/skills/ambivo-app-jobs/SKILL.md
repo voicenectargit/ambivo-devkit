@@ -1,6 +1,6 @@
 ---
 name: ambivo-app-jobs
-description: Give an Ambivo app scheduled background jobs that Ambivo runs for it, with no server of the app's own. Use when the app must do something on a schedule or while nobody has it open - pull records from an outside service, push its records to one, remind people about due dates, email a list of records, clean up old records, or call the app's own webhook - and when writing src/install/app-jobs.json, the jobs part of install.mjs, or the secrets (API keys) a job sends.
+description: Give an Ambivo app scheduled background jobs that Ambivo runs for it, with no server of the app's own. Use when the app must do something on a schedule or while nobody has it open - pull records from an outside service, copy a table from a client's PostgreSQL, MySQL or MongoDB database, push its records to one, remind people about due dates, email a list of records, clean up old records, or call the app's own webhook - and when writing src/install/app-jobs.json, the jobs part of install.mjs, or the secrets (API keys) a job sends.
 ---
 
 # App jobs: scheduled work without a backend
@@ -18,6 +18,7 @@ App jobs need the Pro plan. An app has at most 20 jobs, a company at most 50.
 |---|---|
 | Copy records from an outside service into one of its objects (prices, weather, orders) | `http_pull` |
 | Send its records to an outside service | `http_push` |
+| Copy a table from the client's own database into one of its objects | `db_pull` |
 | Tell people when a record's date is near or past (due, expiry, follow-up) | `reminder` |
 | Email a list of records every day or week | `email_digest` |
 | Change or remove old records (expire, archive, purge) | `housekeeping` |
@@ -123,6 +124,48 @@ Ops: `eq ne lt lte gt gte in nin exists older_than_days within_next_days`.
 the list sits in the answer; leave it out when the answer is the list. `upsert_key` is one of the
 `field_map` fields: it finds the record to update, so the same item is never added twice. Up to 5,000
 items a run.
+
+**More than one page.** Without `paging` the job reads one page. Read the service's API guide, then add
+one of these to the config. Never guess the names.
+
+```json
+"paging": { "type": "page", "param": "page", "start": 1, "size_param": "limit", "size": 100 }
+"paging": { "type": "offset", "param": "offset", "size_param": "limit", "size": 100 }
+"paging": { "type": "cursor", "param": "offset", "next_path": "offset", "size_param": "pageSize", "size": 100 }
+"paging": { "type": "cursor", "param": "start_cursor", "next_path": "next_cursor", "in": "body" }
+"paging": { "type": "next_url", "next_path": "links.next" }
+```
+
+`page` and `offset` stop at the first empty page. `cursor` and `next_url` stop when the reply has no
+value at `next_path`. A next address must be on the same host as `url`, because the keys go with it.
+`"in": "body"` is for a `POST`. A run reads up to 100 pages and 5,000 items, and writes nothing if any
+page fails. **Try the call** shows the first page only; use Run now to check the rest.
+
+**`db_pull`**: copy a table or collection from the client's database into one of the app's objects.
+
+```json
+{ "engine": "postgres", "host": "db.example.com", "port": 5432, "database": "shop", "username": "reader",
+  "password_secret": "ORDERS_DB_PASSWORD", "table": "sales.orders", "target_collection": "lab_order",
+  "field_map": { "<object field>": "<column name>" }, "upsert_key": "order_no" }
+```
+
+The job's `secrets` entry has the same `host` as the database. `engine` is `postgres`, `mysql` or
+`mongodb`. `table` is a table (`schema.table`) or a collection. Never write SQL, a password or a
+connection string in the file. MongoDB takes `"srv": true` for a `mongodb+srv` address,
+`auth_database` (default `admin`), and dotted paths as column names.
+
+What to tell the user before building one:
+
+- The database must be reachable from the internet. A database on a private network cannot be used.
+- The connection is encrypted and the certificate is checked. For a certificate the client made
+  themselves, `"check_certificate": false` turns the check off; say that this is less safe.
+- Ask for a login that can only read.
+- It is a copy, refreshed on the schedule. The app never queries the client's database live.
+- Each run reads the whole table, at most 5,000 rows. A bigger table fails the run. Ask the client
+  for a view with fewer rows.
+- A row removed from the database stays in the app.
+- **Test connection** is in Dev Studio's Jobs dialog and uses the maker's sandbox. The client's admin has no
+  test button. After install they use Run now and read the run's result.
 
 **`http_push`**: send records to an outside address.
 

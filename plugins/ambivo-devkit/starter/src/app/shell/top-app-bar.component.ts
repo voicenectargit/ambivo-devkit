@@ -11,6 +11,7 @@ import { APP_CONFIG } from '../core/config/app-config';
 import { LayoutService } from './layout.service';
 import { LogoComponent } from './logo.component';
 import { SHELL_SEARCH } from './nav';
+import { APP_DATA_KEY } from '../core/export/app-data';
 import { SearchFieldComponent } from './search-field.component';
 
 /**
@@ -89,6 +90,12 @@ import { SearchFieldComponent } from './search-field.component';
             </div>
             <mat-divider />
           }
+          @if (hasData && auth.user()?.isAdmin) {
+            <a mat-menu-item routerLink="/data">
+              <mat-icon>download</mat-icon>
+              <span i18n>Download data</span>
+            </a>
+          }
           <button mat-menu-item type="button" (click)="auth.signOut()">
             <mat-icon>logout</mat-icon>
             <span i18n>Sign out</span>
@@ -120,6 +127,7 @@ export class TopAppBarComponent {
   protected config = inject(APP_CONFIG);
   protected auth = inject(AuthService);
   protected search = SHELL_SEARCH;
+  protected hasData = !!inject(APP_DATA_KEY);
   /** Narrow bar: the search pill is open in place of the other items. */
   protected searchOpen = signal(false);
 

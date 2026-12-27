@@ -7,7 +7,7 @@
 // secret's value goes straight to Ambivo with that person's session; Dev Studio never stores it.
 
 export const JOBS_FILE = '/work/app/src/install/app-jobs.json';
-export const JOB_TYPES = ['http_pull', 'http_push', 'reminder', 'email_digest', 'housekeeping', 'app_webhook'];
+export const JOB_TYPES = ['http_pull', 'http_push', 'reminder', 'email_digest', 'housekeeping', 'app_webhook', 'db_pull'];
 const JOB_KEY = /^[a-z][a-z0-9_]{1,39}$/;
 const SECRET_NAME = /^[A-Z][A-Z0-9_]{1,63}$/;
 const HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -21,6 +21,7 @@ const TYPE_NAMES = {
   email_digest: 'Email a list of records',
   housekeeping: 'Change or remove old records',
   app_webhook: 'Call the app\'s own web address',
+  db_pull: 'Copy records from a database',
 };
 const DAY_NAMES = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
 
@@ -79,6 +80,9 @@ export function cleanJobsDoc(doc, appKey) {
     keys.add(j.job_key);
     if (!JOB_TYPES.includes(j.job_type)) throw new JobsError(`${j.job_key}: pick a job type.`);
     if (!j.config || typeof j.config !== 'object' || Array.isArray(j.config)) throw new JobsError(`${j.job_key}: the job has no settings.`);
+    if (j.job_type === 'db_pull' && ['password', 'uri', 'connection_string', 'query', 'sql'].some((k) => k in j.config)) {
+      throw new JobsError(`${j.job_key}: the file never holds a password, a connection address or a query.`);
+    }
   }
   const secrets = doc.secrets ?? [];
   if (!Array.isArray(secrets)) throw new JobsError('Secrets must be a list.');
@@ -170,6 +174,13 @@ export function jobPresets(objects) {
       schedule: { every_minutes: 60 },
       config: { url: '', method: 'POST', headers: {}, source_collection: first.id, fields: ownFields(first),
         filter: [], changed_since_last_run: true, batch_size: 100 } });
+
+  add('copy_database', 'Copy records from a database every hour',
+    `Reads a table in a PostgreSQL, MySQL or MongoDB database and adds or updates ${first.name} records. You enter the database, the login and which column goes in which field.`,
+    { job_key: 'copy_records', name: `Copy ${first.name.toLowerCase()} from a database`, job_type: 'db_pull',
+      schedule: { every_minutes: 60 },
+      config: { engine: 'postgres', host: '', database: '', username: '', password_secret: 'COPY_RECORDS_DB_PASSWORD',
+        table: '', target_collection: first.id, field_map: {}, upsert_key: '' } });
 
   const dated = list.find((o) => dateFields(o).length);
   if (dated) {

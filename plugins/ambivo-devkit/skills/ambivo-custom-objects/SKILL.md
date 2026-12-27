@@ -172,6 +172,17 @@ per client tenant by that tenant's admin:
 - **App for many clients:** run it once per client; nothing in it may name one client's sites, ids or
   data. The app reads per-client values (sites, picklists) from the API at runtime.
 
+## Download data
+
+The starter has a "Download data" page at `/data` for company admins. It saves the app's custom object
+definitions and records as one JSON file.
+
+- Set `APP_KEY` in `src/app/core/export/app-data.ts` to the `app_key` from `app-objects.json`.
+- Keep the route, and keep a link to it for company admins. The top bar's account menu already has one.
+- Every object needs `hosting_apps: ["<app key>"]`, or it is left out of the file.
+- Files and comments on records are not in the file.
+- If the app lacks these files, it was made from an older starter. Do not rebuild them unless asked.
+
 ## Before you say it is done
 
 - Every object has the app prefix, `hosting_apps` and `tags`. `npm run ambivo:check` refuses an install step without them.

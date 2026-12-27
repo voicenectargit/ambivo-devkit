@@ -2,6 +2,8 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatToolbarModule } from '@angular/material/toolbar';
+import { RouterLink } from '@angular/router';
+import { APP_DATA_KEY } from '../core/export/app-data';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { InsetDirective, StackDirective, SurfaceDirective } from '@am/crm/ui/layout';
 import { APP_CONFIG } from '../core/config/app-config';
@@ -13,11 +15,14 @@ import { AmbivoAboutLink } from '../../ambivo-about/about';
 /** The first page after sign-in. Replace it with the app's own screens. */
 @Component({
   selector: 'app-home-page',
-  imports: [MatButtonModule, MatToolbarModule, InsetDirective, StackDirective, SurfaceDirective, AmbivoAboutLink],
+  imports: [RouterLink, MatButtonModule, MatToolbarModule, InsetDirective, StackDirective, SurfaceDirective, AmbivoAboutLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <mat-toolbar>
       <span class="title">{{ config.appName }}</span>
+      @if (hasData && auth.user()?.isAdmin) {
+        <a mat-button routerLink="/data" i18n>Download data</a>
+      }
       <button mat-button type="button" (click)="auth.signOut()" i18n>Sign out</button>
     </mat-toolbar>
     <main amInset="lg" amStack>
@@ -58,6 +63,7 @@ import { AmbivoAboutLink } from '../../ambivo-about/about';
   `,
 })
 export class HomePage implements OnInit {
+  protected hasData = !!inject(APP_DATA_KEY);
   private destroyRef = inject(DestroyRef);
   protected config = inject(APP_CONFIG);
   protected auth = inject(AuthService);

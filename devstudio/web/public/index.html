@@ -186,20 +186,33 @@
   .jobs .secret-row span { flex: 1 1 240px; }
   .jobs .problems { background: #fff3cd; color: #5c4400; border-radius: 10px; padding: 8px 12px; margin: 8px 0; font-size: 13px; }
   .jobs .problems ul { margin: 4px 0; padding-left: 18px; }
-  .jobform { max-height: 62vh; overflow: auto; padding-right: 4px; }
-  .jobform .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0 12px; }
-  .jobform fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin: 0 0 12px; }
-  .jobform legend { font-weight: 500; padding: 0 4px; }
-  .jobform .rows > div { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
-  .jobform .rows input, .jobform .rows select { width: auto; flex: 1 1 140px; padding: 6px 8px; }
+  .jobform { max-height: 62vh; overflow: auto; padding-right: 8px; border-bottom: 1px solid var(--line); }
+  /* Three equal columns. A field is its name, its box, then its hint, so boxes in a row line up. */
+  .jobform .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 16px; align-items: start; }
+  .jobform .grid > .wide, .jobform .grid > label:only-child { grid-column: 1 / -1; }
+  .jobform .grid > .span2 { grid-column: span 2; }
+  @media (max-width: 760px) { .jobform .grid > .span2 { grid-column: auto; }
+    .jobform .grid { grid-template-columns: minmax(0, 1fr); } }
+  dialog.am .jobform label.field { margin: 0 0 16px; gap: 6px; }
+  .jobform label.field input, .jobform label.field select { box-sizing: border-box; width: 100%; height: 44px; margin: 0; }
+  .jobform fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px 0; margin: 0 0 16px; min-width: 0; }
+  .jobform legend { font-weight: 500; padding: 0 6px; }
+  .jobform .field-title { font-weight: 500; margin-bottom: 8px; }
+  .jobform .rows { margin-bottom: 16px; }
+  .jobform .rows > div > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .jobform .rows input, .jobform .rows select { box-sizing: border-box; width: auto; height: 38px; flex: 1 1 140px; margin: 0; padding: 6px 10px; }
   .jobform .rows button { padding: 4px 10px; }
   .jobform .try-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
   .jobform .try-chips button.chip { padding: 4px 10px; font-size: 13px; max-width: 100%; background: none; color: var(--text); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .jobform .try-out pre { max-height: 30vh; }
-  .jobform .checks { display: flex; flex-wrap: wrap; gap: 4px 14px; }
-  .jobform .checks label { flex-direction: row; align-items: center; gap: 6px; font-weight: 400; margin: 0; }
-  .jobform .checks input { width: auto; }
+  .jobform .checks { display: flex; flex-wrap: wrap; gap: 10px 20px; margin-bottom: 16px; }
+  dialog.am .jobform label.tick { flex-direction: row; align-items: center; gap: 8px; margin: 0 0 16px; }
+  .jobform label.tick input { width: auto; margin: 0; }
+  dialog.am .jobform .checks label.tick { font-weight: 400; margin: 0; }
+  .jobform fieldset > button { margin-bottom: 16px; }
   .jobform small { font-weight: 400; color: var(--muted); }
+  .jobform fieldset > small { display: block; margin-bottom: 8px; }
+  .jobform fieldset > p { margin: 0 0 16px; }
   .jobform .presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin: 4px 0 12px; }
   .jobform .presets button { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: inherit; font-weight: 500; }
   .jobform .presets button:hover, .jobform .presets button:focus-visible { border-color: var(--accent, #6b4bd8); }
@@ -1922,6 +1935,7 @@ const JOB_TYPES = {
   email_digest: 'Email a list of records',
   housekeeping: 'Change or remove old records',
   app_webhook: 'Call the app\'s own web address (needs a service of your own)',
+  db_pull: 'Copy records from a database',
 };
 const JOB_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const DAY_LABEL = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
@@ -2100,7 +2114,7 @@ function showJobs(id) {
 
   // Secrets named by a removed or changed job and by no other job are dropped from the list.
   function pruneSecrets(doc, names) {
-    const used = new Set(doc.jobs.flatMap((j) => Object.values(j.config?.secret_headers || {})));
+    const used = new Set(doc.jobs.flatMap((j) => [...Object.values(j.config?.secret_headers || {}), j.config?.password_secret]));
     return (doc.secrets || []).filter((s) => used.has(s.name) || !names.includes(s.name));
   }
 
@@ -2153,20 +2167,31 @@ function showJobs(id) {
     mode(true);
 
     const input = (label, value = '', { type = 'text', hint, attrs = {} } = {}) => {
-      const l = el('label', label); const i = el('input'); i.type = type; i.value = value ?? '';
+      const l = el('label', label, 'field'); const i = el('input'); i.type = type; i.value = value ?? '';
       Object.assign(i, attrs);
-      if (hint) l.append(el('small', hint));
-      l.append(i); l.input = i; return l;
+      l.append(i); if (hint) l.append(el('small', hint));
+      l.input = i; return l;
     };
     const select = (label, options, value, { hint } = {}) => {
-      const l = el('label', label); const s = el('select');
+      const l = el('label', label, 'field'); const s = el('select');
       for (const [v, t] of options) { const o = el('option', t); o.value = v; s.append(o); }
       s.value = value ?? options[0]?.[0] ?? '';
-      if (hint) l.append(el('small', hint));
-      l.append(s); l.input = s; return l;
+      l.append(s); if (hint) l.append(el('small', hint));
+      l.input = s; return l;
     };
-    const check = (label, on) => { const l = el('label', null); const c = el('input'); c.type = 'checkbox'; c.checked = !!on; l.append(c, document.createTextNode(` ${label}`)); l.input = c; return l; };
+    const check = (label, on) => { const l = el('label', null, 'tick'); const c = el('input'); c.type = 'checkbox'; c.checked = !!on; l.append(c, document.createTextNode(` ${label}`)); l.input = c; return l; };
     const group = (legend) => { const f = el('fieldset'); f.append(el('legend', legend)); return f; };
+    const heading = (text) => el('div', text, 'field-title');
+    // A field that needs the whole row, and fields that follow each other set side by side.
+    const wide = (l) => { l.classList.add('wide'); return l; };
+    const arrange = (g) => {
+      let grid = null;
+      for (const n of [...g.children]) {
+        if (!n.matches('label.field')) { grid = null; continue; }
+        if (!grid) { grid = el('div', null, 'grid'); g.insertBefore(grid, n); }
+        grid.append(n);
+      }
+    };
     const rowsBox = (rows, makeRow, addText) => {
       const box = el('div', null, 'rows');
       const add = (r) => { const line = el('div'); makeRow(line, r || {}); line.append(btn('Remove', () => line.remove())); list.append(line); };
@@ -2208,11 +2233,12 @@ function showJobs(id) {
     const tz = input('Time zone', sch.tz || browserTz, { hint: 'Like America/Chicago or Europe/Istanbul. Use the client\'s time zone.' });
     const schGrid = el('div', null, 'grid'); schGrid.append(kind, minutes, hours, monthDay, at, tz);
     const shortMonth = el('p', 'If a month has fewer days, the job runs on its last day.', 'hint');
-    sg.append(schGrid, days, shortMonth);
+    const daysPart = el('div'); daysPart.append(heading('Days'), days);
+    sg.append(schGrid, daysPart, shortMonth);
     const showSchedule = () => {
       const k = kind.input.value, repeats = k === 'every' || k === 'minutes';
       minutes.hidden = k !== 'minutes'; hours.hidden = k !== 'every'; at.hidden = repeats; tz.hidden = repeats;
-      days.hidden = k !== 'weekly'; monthDay.hidden = k !== 'monthly';
+      daysPart.hidden = k !== 'weekly'; monthDay.hidden = k !== 'monthly';
       shortMonth.hidden = k !== 'monthly' || !['29', '30', '31'].includes(monthDay.input.value);
     };
     monthDay.input.onchange = showSchedule;
@@ -2223,11 +2249,12 @@ function showJobs(id) {
     const panel = el('div');
     edit.append(panel);
     let read = () => ({});
+    let savePassword = async () => {};
 
     const urlPart = (g, methods) => {
       const u = input('Web address', cfg.url || '', { type: 'url', hint: 'Starts with https://' });
       const m = methods ? select('Method', methods.map((x) => [x, x]), String(cfg.method || methods[0]).toUpperCase()) : null;
-      const grid = el('div', null, 'grid'); grid.append(u); if (m) grid.append(m);
+      const grid = el('div', null, 'grid'); grid.append(u); if (m) { u.classList.add('span2'); grid.append(m); }
       g.append(grid);
       g.append(el('small', 'Headers sent with each call. Put API keys under Keys, never here.'));
       const headers = rowsBox(Object.entries(cfg.headers || {}).map(([k, v]) => ({ k, v })), (line, r) => {
@@ -2263,7 +2290,7 @@ function showJobs(id) {
     const fieldChecks = (g, label, oid, chosen) => {
       const wrap = el('div');
       const draw = (id2) => {
-        wrap.replaceChildren(el('small', label));
+        wrap.replaceChildren(heading(label));
         const box = el('div', null, 'checks');
         for (const f of [...fieldsOf(id2), 'id', 'created_ts', 'updated_ts']) { const c = check(f, (chosen || []).includes(f)); c.input.value = f; box.append(c); }
         wrap.append(box);
@@ -2294,21 +2321,172 @@ function showJobs(id) {
       };
     };
 
+    function databasePart(g) {
+      const engine = select('Database type', [['postgres', 'PostgreSQL'], ['mysql', 'MySQL'], ['mongodb', 'MongoDB']], cfg.engine || 'postgres');
+      const host = input('Host', cfg.host || '', { hint: 'Like db.example.com. It must be reachable from the internet.' });
+      const port = input('Port', cfg.port ? String(cfg.port) : '', { type: 'number', hint: 'Leave empty for the usual port.', attrs: { min: 1, max: 65535 } });
+      const database = input('Database name', cfg.database || '');
+      const username = input('Username', cfg.username || '', { hint: 'Use a login that can only read.', attrs: { autocomplete: 'off' } });
+      const password = input('Password', '', { type: 'password', hint: 'Saved encrypted in your sandbox. Leave empty to keep the saved one.', attrs: { autocomplete: 'new-password' } });
+      const srv = check('The address starts with mongodb+srv', cfg.srv);
+      const authDb = input('Database that holds the login', cfg.auth_database || 'admin');
+      const cert = check('Check the database\'s certificate', cfg.check_certificate !== false);
+      const grid = el('div', null, 'grid'); grid.append(engine, host, port, database, username, password, authDb);
+      g.append(grid, srv, cert, el('p', 'The connection is always encrypted. Turn the check off only for a certificate you made yourself.', 'tip'));
+      const showEngine = () => { const mongo = engine.input.value === 'mongodb'; srv.hidden = !mongo; authDb.hidden = !mongo; };
+      engine.input.onchange = showEngine; showEngine();
+
+      const table = input('Table or collection', cfg.table || '', { hint: 'Like orders or sales.orders. Test connection lists what is there.' });
+      let target = cfg.target_collection || objectOptions[0]?.[0];
+      // Fixed once a password is saved under it, so changing the job's key afterwards cannot lose it.
+      let fixedName = (index >= 0 && cfg.password_secret) || '';
+      const secretName = () => fixedName
+        || `${(key.input.value.trim() || 'copy').toUpperCase().replace(/[^A-Z0-9_]/g, '_')}_DB_PASSWORD`;
+      const connection = () => {
+        const mongo = engine.input.value === 'mongodb';
+        return { engine: engine.input.value, host: host.input.value.trim().toLowerCase(), port: Number(port.input.value) || undefined,
+          database: database.input.value.trim(), username: username.input.value.trim(), password_secret: secretName(),
+          srv: mongo && srv.input.checked ? true : undefined, auth_database: mongo ? authDb.input.value.trim() || 'admin' : undefined,
+          check_certificate: cert.input.checked ? undefined : false };
+      };
+      savePassword = async () => {
+        if (!password.input.value) return;
+        const name = secretName();
+        await api(url('?action=secret'), { method: 'POST', body: JSON.stringify({ name, host: connection().host, value: password.input.value }) });
+        fixedName = name;
+        password.input.value = '';
+      };
+
+      const out = el('div', null, 'try-out');
+      let columns = [];
+      const columnChips = el('div', null, 'try-chips');
+      const testBtn = btn('Test connection', async () => {
+        testBtn.disabled = true;
+        const say = (text, cls) => out.replaceChildren(el('p', text, cls));
+        say('Testing. This can take up to a minute.', 'tip');
+        try {
+          await savePassword();
+          const config = { ...connection(), table: table.input.value.trim() || undefined };
+          const { testId } = await api(url('?action=dbtest'), { method: 'POST', body: JSON.stringify({ config }) });
+          let r = { status: 'waiting' };
+          for (let n = 0; n < 40 && r.status === 'waiting' && testBtn.isConnected; n++) {
+            await new Promise((done) => setTimeout(done, 3000));
+            r = (await api(url('?action=dbtest-result'), { method: 'POST', body: JSON.stringify({ testId }) })).result;
+          }
+          showTest(r, config.table);
+        } catch (e) { say(e.message, 'bad'); }
+        testBtn.disabled = false;
+      }, '');
+      const showTest = (r, asked) => {
+        out.replaceChildren();
+        if (r.status !== 'done' || !r.ok) { out.append(el('p', r.message || 'The test did not finish. Try again.', 'bad')); return; }
+        if (!asked) {
+          out.append(el('p', r.tables.length ? 'Connected. Click a table to use it.' : 'Connected. The database has no tables this login can read.', 'ok'));
+          const row = el('div', null, 'try-chips');
+          for (const name of r.tables.slice(0, 60)) row.append(btn(name, () => { table.input.value = name; testBtn.click(); }, 'chip'));
+          out.append(row);
+          return;
+        }
+        out.append(el('p', `Connected. ${asked} has ${r.columns.length} ${r.columns.length === 1 ? 'column' : 'columns'}. Click one below to add it.`, 'ok'));
+        columns = r.columns;
+        drawColumns();
+      };
+
+      const map = el('div');
+      const upsert = select('Field that finds the record to update', [], cfg.upsert_key, { hint: 'One of the mapped fields, like an order number. The same row is then never added twice.' });
+      const fieldsNow = () => fieldsOf(target).filter((x) => !RESERVED_FIELDS.includes(x));
+      function syncUpsert() {
+        const now = upsert.input.value || cfg.upsert_key;
+        upsert.input.replaceChildren();
+        for (const line of map.box?.list.children || []) { const v = line.querySelector('[data-role="f"]').value; const o = el('option', v); o.value = v; upsert.input.append(o); }
+        if ([...upsert.input.options].some((o) => o.value === now)) upsert.input.value = now;
+      }
+      const drawMap = () => {
+        map.replaceChildren(heading('Which field gets which column'));
+        const box = rowsBox(Object.entries(target === cfg.target_collection ? cfg.field_map || {} : {}).map(([f, c]) => ({ f, c })), (line, r) => {
+          const f = el('select'); for (const x of fieldsNow()) { const o = el('option', x); o.value = x; f.append(o); } f.value = r.f || f.options[0]?.value || ''; f.dataset.role = 'f';
+          const c = el('input'); c.placeholder = 'Column'; c.value = r.c || ''; c.dataset.role = 'c';
+          f.onchange = syncUpsert;
+          line.append(f, c);
+        }, 'Add field');
+        map.box = box; map.append(box);
+        syncUpsert();
+      };
+      function drawColumns() {
+        columnChips.replaceChildren();
+        for (const name of columns) columnChips.append(btn(name, () => {
+          map.box.add({ f: fieldsNow().includes(name) ? name : undefined, c: name });
+          syncUpsert();
+        }, 'chip'));
+      }
+
+      g.append(testBtn, out, table);
+      objectPart(g, 'Save into', target, (v) => { target = v; drawMap(); });
+      g.append(columnChips, map, upsert);
+      drawMap();
+      map.addEventListener('click', () => setTimeout(syncUpsert));
+      read = () => {
+        const field_map = {};
+        for (const line of map.box.list.children) { const f = line.querySelector('[data-role="f"]').value, c = line.querySelector('[data-role="c"]').value.trim(); if (f && c) field_map[f] = c; }
+        const config = connection();
+        return { ...config, table: table.input.value.trim(), target_collection: target, field_map, upsert_key: upsert.input.value,
+          _secrets: [{ name: config.password_secret, label: 'Database password' }] };
+      };
+    }
+
     function drawPanel(t) {
       panel.replaceChildren();
+      savePassword = async () => {};
       const g = group('Settings');
       panel.append(g);
+      fillPanel(t, g);
+      arrange(g);
+    }
+    function fillPanel(t, g) {
+      if (t === 'db_pull') { databasePart(g); return; }
       if (t === 'http_pull' || t === 'http_push' || t === 'app_webhook') {
         const readUrl = urlPart(g, t === 'http_pull' ? ['GET', 'POST'] : t === 'http_push' ? ['POST', 'PUT'] : null);
         if (t === 'app_webhook') { read = readUrl; g.append(el('p', 'Ambivo calls this address on the schedule and signs each call. The signing secret shows once, when the job is first sent to Ambivo.', 'tip')); return; }
         if (t === 'http_pull') {
           const path = input('Where the list is in the answer', cfg.records_path || '', { hint: 'A dotted path like data.items. Leave empty when the answer is the list itself.' });
           g.append(path);
+          // More than one page: how the job asks the service for the rest.
+          const pg = cfg.paging || {};
+          const pageKind = select('When the list has more than one page', [['', 'Read one page only'], ['page', 'Ask by page number (1, 2, 3)'],
+            ['offset', 'Ask by how many to skip (0, 100, 200)'], ['cursor', 'The answer gives a marker for the next page'],
+            ['next_url', 'The answer gives the next page\'s address']], pg.type || '', { hint: 'The service\'s API guide says which one it uses.' });
+          const pageParam = input('Name the service uses', pg.param || '', { hint: 'Like page, offset or cursor.' });
+          const nextPath = input('Where the answer names the next page', pg.next_path || '', { hint: 'A dotted path like offset or paging.next.' });
+          const sizeParam = input('Name for items per page', pg.size_param || '', { hint: 'Like limit or pageSize. Leave empty to keep the service\'s own number.' });
+          const size = input('Items per page', String(pg.size || 100), { type: 'number', attrs: { min: 1, max: 1000 } });
+          const inBody = check('Send the marker in the POST body', pg.in === 'body');
+          const pageGrid = el('div', null, 'grid'); pageGrid.append(pageKind, pageParam, nextPath, sizeParam, size);
+          const pageNote = el('p', 'A run reads up to 100 pages and 5,000 items.', 'tip');
+          g.append(pageGrid, inBody, pageNote);
+          const showPaging = () => {
+            const t2 = pageKind.input.value;
+            pageParam.hidden = !['page', 'offset', 'cursor'].includes(t2);
+            nextPath.hidden = !['cursor', 'next_url'].includes(t2);
+            sizeParam.hidden = size.hidden = pageNote.hidden = !t2;
+            inBody.hidden = t2 !== 'cursor';
+          };
+          pageKind.input.onchange = showPaging; showPaging();
+          const paging = () => {
+            const type2 = pageKind.input.value;
+            if (!type2) return undefined;
+            const out = { type: type2 };
+            if (['page', 'offset', 'cursor'].includes(type2)) out.param = pageParam.input.value.trim();
+            if (['cursor', 'next_url'].includes(type2)) out.next_path = nextPath.input.value.trim();
+            if (type2 === 'page' && pg.start !== undefined) out.start = pg.start;
+            if (sizeParam.input.value.trim()) Object.assign(out, { size_param: sizeParam.input.value.trim(), size: Number(size.input.value) || 100 });
+            if (type2 === 'cursor' && inBody.input.checked) out.in = 'body';
+            return out;
+          };
           let target = cfg.target_collection || objectOptions[0]?.[0];
           const map = el('div');
           const upsert = select('Field that finds the record to update', [], cfg.upsert_key, { hint: 'One of the mapped fields, like external_id. The same item is then never added twice.' });
           const drawMap = () => {
-            map.replaceChildren(el('small', 'Which field gets which value. The path is where the value is in each item, like name or price.amount.'));
+            map.replaceChildren(heading('Which field gets which value'), el('small', 'The path is where the value is in each item, like name or price.amount.'));
             const box = rowsBox(Object.entries(target === cfg.target_collection ? cfg.field_map || {} : {}).map(([f, p]) => ({ f, p })), (line, r) => {
               const f = el('select'); for (const x of fieldsOf(target).filter((x) => !RESERVED_FIELDS.includes(x))) { const o = el('option', x); o.value = x; f.append(o); } f.value = r.f || f.options[0]?.value || ''; f.dataset.role = 'f';
               const pth = el('input'); pth.placeholder = 'Path in the item'; pth.value = r.p || ''; pth.dataset.role = 'p';
@@ -2380,7 +2558,7 @@ function showJobs(id) {
           read = () => {
             const field_map = {};
             for (const line of map.box.list.children) { const f = line.querySelector('[data-role="f"]').value, p = line.querySelector('[data-role="p"]').value.trim(); if (f && p) field_map[f] = p; }
-            return { ...readUrl(), records_path: path.input.value.trim() || undefined, target_collection: target, field_map, upsert_key: upsert.input.value };
+            return { ...readUrl(), records_path: path.input.value.trim() || undefined, paging: paging(), target_collection: target, field_map, upsert_key: upsert.input.value };
           };
           return;
         }
@@ -2411,7 +2589,7 @@ function showJobs(id) {
         const chans = [['in_app', 'In the app'], ['push', 'Phone notification'], ['email', 'Email']].map(([v, t2]) => { const c = check(t2, (cfg.channels || ['in_app']).includes(v)); c.input.value = v; ch.append(c); return c.input; });
         const title = input('Title', cfg.title || '', { attrs: { maxLength: 120 } });
         const msg = input('Message', cfg.message || '', { hint: 'A field name in braces is replaced by its value, like {name} is due on {due_date}.', attrs: { maxLength: 500 } });
-        g.append(dateField, daysIn, who, userField, userids, el('small', 'How to tell them'), ch, title, msg);
+        g.append(dateField, daysIn, who, userField, userids, heading('How to tell them'), ch, wide(title), wide(msg));
         showWho();
         const filter = filterPart(g, () => src);
         read = () => ({
@@ -2496,11 +2674,12 @@ function showJobs(id) {
       d.app_key = d.app_key || st.appKey;
       d.jobs = d.jobs || [];
       if (index < 0 && d.jobs.some((j) => j.job_key === jobKey)) { err.textContent = `Another job has the key ${jobKey}. Pick another key.`; return; }
-      const before = index >= 0 ? Object.values(d.jobs[index].config?.secret_headers || {}) : [];
+      const before = index >= 0 ? [...Object.values(d.jobs[index].config?.secret_headers || {}), d.jobs[index].config?.password_secret].filter(Boolean) : [];
       if (index >= 0) d.jobs[index] = next; else d.jobs.push(next);
       // Each key the job sends is listed with the host of its address, never with a value.
       let host = '';
       try { host = new URL(config.url).hostname.toLowerCase(); } catch { /* no address */ }
+      if (config.host) host = config.host;
       const secrets = d.secrets || [];
       for (const s of newSecrets) {
         const i = secrets.findIndex((x) => x.name === s.name);
@@ -2510,6 +2689,8 @@ function showJobs(id) {
       d.secrets = secrets;
       d.secrets = pruneSecrets(d, before);
       $('#jobsSave').disabled = true;
+      // A password typed in the database form goes to the maker's sandbox now, never into the file.
+      try { await savePassword(); } catch (e) { err.textContent = e.message; $('#jobsSave').disabled = false; return; }
       const ok = await save(d, `Saved ${next.name}. Click Send to my sandbox to try it.`);
       $('#jobsSave').disabled = false;
       if (ok) { $('#jobsHeading').textContent = 'Jobs'; mode(false); }
