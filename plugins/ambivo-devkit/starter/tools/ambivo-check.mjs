@@ -66,6 +66,8 @@ const RULES = [
     'Use [class.x] / [style.x], not ngClass / ngStyle.'],
   ['legacy-control-flow', 'error', (t) => lines(t, /\*ngIf|\*ngFor|\[ngSwitch\]/),
     'Use @if / @for / @switch.'],
+  ['inject-in-callback', 'warning', (t, f) => (f.endsWith('.ts') ? injectInCallback(t) : []),
+    'inject() inside a stream or callback throws when it runs. Inject in a class field, then use that field.'],
   ['busy-by-hand', 'error', (t) => lines(t, /\bbusy\.set\(\s*(true|false)\s*\)/),
     'Let indicate(this.busy) own the busy flag (@am/shared/utils/rxjs).'],
   ['onpush', 'error', (t, f) => (f.endsWith('.ts') && /@Component\(/.test(t) && !/ChangeDetectionStrategy\.OnPush/.test(t) ? [firstLine(t, /@Component\(/)] : []),
@@ -88,6 +90,25 @@ function lines(text, re) {
     if (re.test(l) && !/^\s*(\/\/|\*|\/\*)/.test(l)) out.push(i + 1);
   });
   return out;
+}
+/** Lines with inject() inside a callback that runs later: an operator, then(), a timer or a resource's stream. */
+function injectInCallback(text) {
+  const out = new Set();
+  // A call's brackets, or the value of a resource's stream: or loader: property.
+  const opener = /\b(?:switchMap|mergeMap|concatMap|exhaustMap|map|tap|defer|catchError|subscribe|then|setTimeout|computed|effect)\s*(?:<[^<>()]*>)?\(|\b(?:stream|loader)\s*:/g;
+  for (const m of text.matchAll(opener)) {
+    const property = m[0].endsWith(':');
+    let depth = property ? 0 : 1, i = m.index + m[0].length;
+    for (; i < text.length; i++) {
+      if ('([{'.includes(text[i])) depth++;
+      else if (')]}'.includes(text[i])) depth--;
+      if (property ? depth < 0 || (depth === 0 && text[i] === ',') : depth === 0) break;
+    }
+    const inside = text.slice(m.index, i);
+    if (/runInInjectionContext/.test(inside)) continue;
+    for (const hit of inside.matchAll(/(?<![.\w])inject\(/g)) out.add(text.slice(0, m.index + hit.index).split('\n').length);
+  }
+  return [...out];
 }
 function firstLine(text, re) {
   return text.split('\n').findIndex((l) => re.test(l)) + 1;

@@ -97,7 +97,8 @@ components, not its own. The code check (`ambivo-check`) refuses the common ways
 - Action rows are `am-button-group`.
 - Filters above a list or report sit in one row (`amCluster`) on a wide screen and wrap on a phone. Never
   stack each filter full width down the page. Show a number and its unit the same way in every column.
-- Wide content (tables) scrolls inside its own container. The page never scrolls sideways.
+- On a phone a list shows one card for each row, with no sideways scrolling (see the list pattern below).
+  Only a true grid, compared across columns, scrolls inside its own container. The page never scrolls sideways.
 - Icons: `<mat-icon>name</mat-icon>` with Material Symbols names.
 - The layout must work on a phone held in one hand. Many users are on the shop floor.
 
@@ -228,7 +229,24 @@ order, and do not invent other arrangements:
 </div>
 ```
 
-with `.table-scroll { overflow-x: auto } table { inline-size: 100%; min-inline-size: 760px } td, th { white-space: nowrap }`.
+with `.table-scroll { overflow-x: auto } table { inline-size: 100% } td, th { white-space: nowrap }`, and on a phone
+each row becomes a card. Give every cell its column's name (`<td mat-cell *matCellDef="let row" data-label="Town" i18n-data-label>`,
+written as `[attr.data-label]` when bound) and add:
+
+```scss
+@media (max-width: 599px) {
+  table, tbody, tr, td { display: block; }
+  tr.mat-mdc-header-row { display: none; }
+  tr.mat-mdc-row { block-size: auto; padding-block: var(--am-space-2, 8px); }
+  td.mat-mdc-cell {
+    display: flex; justify-content: space-between; gap: 16px; min-block-size: 0;
+    white-space: normal; text-align: end; border: 0;
+  }
+  td.mat-mdc-cell::before { content: attr(data-label); opacity: 0.7; text-align: start; }
+  tr.mat-mdc-row { border-block-end: 1px solid var(--mat-sys-outline-variant); }
+}
+```
+
 Search and filters, when the list has them, sit in one `amCluster` row between the tabs and the table.
 
 **Record page:** a back link (`<a matButton routerLink="/projects"><mat-icon>arrow_back</mat-icon>Projects</a>`),
@@ -290,3 +308,9 @@ Never change a `FormControl` from an `effect`.
 npx ng build                                   # must pass with no errors
 node ${CLAUDE_PLUGIN_ROOT}/scripts/ambivo-check.mjs .   # must report no problems
 ```
+
+## A load that fails must show
+
+Call `inject()` only in a class field or constructor, never inside `switchMap`, `map`, `then` or another
+callback: it throws when the callback runs. Do not turn a failed load into an empty list with
+`catchError(() => of([]))`. Show the error, or the screen looks like there is no data.

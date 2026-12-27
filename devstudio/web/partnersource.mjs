@@ -13,6 +13,7 @@
 //   status()    { configured, lastSuccessAt, lastError, lastErrorAt, problems, count, nextTryAt, notify? }
 //   partnerForEmail(email)   the active partner whose email domain this is, or null (apply.mjs)
 //   applications(githubId)   the Partner Program applications this GitHub account made, newest first
+//   applicationsByEmail(email)   the applications made with this work email, newest first
 //   addApplication(data)     adds one application; returns its id
 //
 // A partner's email domains are the domains of its people's work emails, less free mail (gmail.com, and
@@ -310,13 +311,14 @@ export function createPartnerSource({ config, fetchImpl = fetch, objects, lookup
     }
     for (const x of people) {
       const g = lower(x.github_username);
-      if (!g) continue;
+      const email = String(x.work_email || '').trim();
+      // Without a GitHub name the person signs in with a code sent to their work email (emailcode.mjs).
+      if (!g && !emailDomain(email)) continue;
       const partner = byId.get(String(x.partner_id ?? ''));
       const company = String(partner?.company_name || '').trim();
       const who = String(x.full_name || '').trim();
-      if (!NAME.test(g)) { problems.push(`${who || 'A person'} has a GitHub user name that is not valid: ${g}.`); continue; }
+      if (g && !NAME.test(g)) { problems.push(`${who || 'A person'} has a GitHub user name that is not valid: ${g}.`); continue; }
       const ok = x.dev_studio_access === 'active' && partner?.status === 'active';
-      const email = String(x.work_email || '').trim();
       const app = applied.get(String(x.id));
       cands.push({ id: `pp-person-${x.id}`, kind: 'user', github: g, status: ok ? 'active' : 'paused', partner: company, note: who, source: SOURCE, label: who || g, name: who, email, ...(app ? { appliedId: app.github_id } : {}) });
     }
@@ -349,16 +351,24 @@ export function createPartnerSource({ config, fetchImpl = fetch, objects, lookup
     // One entry per GitHub account and kind. An active record wins: one active record is enough.
     const seen = new Map();
     for (const c of cands.sort((a, b) => (a.status === b.status ? a.id.localeCompare(b.id) : a.status === 'active' ? -1 : 1))) {
-      const k = `${c.kind}:${c.github}`;
-      if (seen.has(k)) { problems.push(`${c.github} is on more than one ${c.kind === 'org' ? 'partner' : 'person'} record. The ${seen.get(k).status} one is used.`); continue; }
+      // A paused record with no GitHub name does not end the access of an active one with the same email:
+      // one active record is enough, as for GitHub names.
+      if (!c.github && c.status !== 'active' && cands.some((o) => o.kind === 'user' && o.status === 'active' && lower(o.email) === lower(c.email))) continue;
+      const k = c.github ? `${c.kind}:${c.github}` : `email:${lower(c.email)}`;
+      if (seen.has(k)) { problems.push(`${c.github || c.email} is on more than one ${c.kind === 'org' ? 'partner' : 'person'} record. The ${seen.get(k).status} one is used.`); continue; }
       seen.set(k, c);
     }
 
     // Everyone whose record says active, whether or not GitHub answered for them this time (notify.mjs).
     const active = cands.filter((c) => c.kind === 'user' && c.status === 'active').map((c) => ({ id: c.id, github: c.github, email: c.email }));
-    const ids = await resolveIds([...new Set([...seen.values()].map((c) => c.github))]);
+    const ids = await resolveIds([...new Set([...seen.values()].map((c) => c.github).filter(Boolean))]);
     const entries = [];
     for (const c of seen.values()) {
+      if (!c.github) {
+        const { label, appliedId, ...e } = c;
+        entries.push(e);
+        continue;
+      }
       const r = ids[c.github];
       if (c.appliedId) {
         // The account that applied, whatever the name resolves to now.
@@ -412,6 +422,13 @@ export function createPartnerSource({ config, fetchImpl = fetch, objects, lookup
     }
   }
 
+  async function findApplications(match) {
+    const q = `collection_id=${encodeURIComponent(pp.applicationCollection)}&match_filter_dict=${encodeURIComponent(JSON.stringify(match))}`
+      + `&sort_dict=${encodeURIComponent(JSON.stringify({ created_ts: -1 }))}&page_size=20&page_num=1`;
+    const j = await get(`custom/object/data?${q}`);
+    return Array.isArray(j.data_list) ? j.data_list : [];
+  }
+
   return {
     /** The active partner whose email domain this is (or a parent domain of it), or null. */
     partnerForEmail(email) {
@@ -420,12 +437,9 @@ export function createPartnerSource({ config, fetchImpl = fetch, objects, lookup
       return null;
     },
     /** This GitHub account's applications, newest first. Throws PartnerSourceError when Ambivo does not answer. */
-    async applications(githubId) {
-      const q = `collection_id=${encodeURIComponent(pp.applicationCollection)}&match_filter_dict=${encodeURIComponent(JSON.stringify({ github_id: String(githubId) }))}`
-        + `&sort_dict=${encodeURIComponent(JSON.stringify({ created_ts: -1 }))}&page_size=20&page_num=1`;
-      const j = await get(`custom/object/data?${q}`);
-      return Array.isArray(j.data_list) ? j.data_list : [];
-    },
+    async applications(githubId) { return findApplications({ github_id: String(githubId) }); },
+    /** The applications made with this work email (saved lowercase), newest first. Throws like `applications`. */
+    async applicationsByEmail(email) { return findApplications({ work_email: String(email).trim().toLowerCase() }); },
     /** Adds one application. Returns its id. */
     async addApplication(data) {
       const j = await post('custom/object/data', { collection_id: pp.applicationCollection, data });

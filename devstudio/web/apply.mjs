@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Ambivo, Inc. Licensed under the Ambivo Developer Kit License. See LICENSE.
-// Asking for Dev Studio access: for a GitHub account that signed in and is not on the list.
+// Asking for Dev Studio access: for a GitHub account that signed in and is not on the list, and, when
+// Dev Studio can email sign-in codes (`byEmail`), for a person with only a work email.
 // On with DEVSTUDIO_PARTNER_APPLY=on and the Partner Program source (config.partnerProg.apply).
 //
 //   GET  /apply           the step the person is on (or where their last application stands)
@@ -15,6 +16,10 @@
 // GitHub callback when it refuses someone who is not paused. It carries the GitHub id and login; while a code
 // waits, the code's request id (cid); once the code is right, the email, and 2 more hours. A code is kept
 // with the GitHub id and cid that asked for it, and only that cookie can use it.
+// By email: the same pages with no GitHub. The cookie holds a random id (`via: 'email'`), and the
+// application is saved with an empty github_login and github_id. Nothing about the email is read or shown
+// until its code is right. Then: an email already on the access list is told how to sign in, a request
+// already filed is shown, and otherwise it goes on as above.
 // Codes live in memory only: a restart means asking for a new one. Applications are Partner Program
 // records (partnerprog_application), added with Dev Studio's key; staff approve them on devpartner, and the
 // person then gets the usual access email (notify.mjs). Ambivo staff are emailed each new application; a
@@ -24,6 +29,8 @@
 // account an hour; 3 per address an hour and 10 a day; 20 per address domain an hour; 200 an hour in all
 // (then the form says Dev Studio is busy). A send that fails counts too. 5 tries per code, and 15 wrong
 // codes per address a day across codes. A code is kept as a SHA-256 only.
+// By email there is no account to count, so codes are counted per caller address (5 an hour, 20 a day)
+// and apart from the GitHub ones: 100 an hour in all, 20 per address domain an hour.
 // Every counter is in this process's memory. Dev Studio runs on one host, so that is the whole count;
 // a restart clears them.
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
@@ -44,6 +51,10 @@ const CODES_PER_ADDRESS_DAY = 10;
 const CODES_PER_DOMAIN_HOUR = 20;
 const WRONG_PER_ADDRESS_DAY = 15;
 const CODES_ALL_HOUR = 200;
+// By email only: anyone can ask, so these are counted per caller address and apart from the GitHub path.
+const CODES_PER_CALLER_HOUR = 5;
+const CODES_PER_CALLER_DAY = 20;
+const EMAIL_PATH_ALL_HOUR = 100;
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 // SES refusing the address itself (a malformed or impossible address). Anything else is our side.
@@ -56,7 +67,7 @@ const clean = (s, max) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' '
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex');
 
 /** Times per key, kept for a day, in memory. Old times are dropped once an hour. */
-function counter(now) {
+export function counter(now) {
   const m = new Map();
   let swept = now();
   return {
@@ -115,16 +126,22 @@ async function readForm(req, max = 20_000) {
  * @param source     partnersource.mjs: partnerForEmail, applications, addApplication
  * @param send       optional: ({ to, subject, text }) => Promise. Default: SES with config.partnerProg.notify
  */
-export function createApply({ config, source, send: sendIn = null, fetchImpl = fetch, credentials = null, log = console.log, now = () => Date.now() }) {
+export function createApply({ config, source, send: sendIn = null, fetchImpl = fetch, credentials = null, log = console.log, now = () => Date.now(), byEmail = false }) {
   const nc = config.partnerProg.notify;
   const ap = config.partnerProg.apply;
   const ses = sendIn ? null : createSes({ region: nc.region, endpoint: nc.sesEndpoint, fetchImpl, ...(credentials ? { credentials } : {}) });
   const send = sendIn ?? (({ to, subject, text }) => ses.send({ from: nc.from, replyTo: nc.replyTo, to, subject, text, configurationSet: nc.configurationSet }));
   const cookieBase = { secure: !!config.secureCookies };
   const COOKIE = applyCookieName(cookieBase.secure);
-  const codes = new Map();     // GitHub id -> { uid, cid, email, name, hash, exp, tries }
+  const codes = new Map();     // GitHub id, or the random id of an email visitor -> { uid, cid, email, name, hash, exp, tries }
   // Codes asked for (sent or not: a failed send counts too), and wrong codes entered.
   const byAccount = counter(now), byAddress = counter(now), byDomain = counter(now), all = counter(now), wrong = counter(now);
+  const byCaller = counter(now), allByEmail = counter(now);
+  const isMail = (w) => w?.via === 'email';
+  const whoText = (w) => (isMail(w) ? 'an email visitor' : w.login);
+  const newVisitor = () => ({ via: 'email', uid: `mail-${randomBytes(18).toString('base64url')}`, exp: now() + COOKIE_HOURS * 3600_000 });
+  // Server mode is reached only through Caddy: the last X-Forwarded-For entry is the address it saw.
+  const callerOf = (req) => String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean).at(-1) || req.socket?.remoteAddress || '';
 
   const who = (req) => verify(parseCookies(req.headers.cookie)[COOKIE], config.sessionSecret, { scope: 'apply', now: now() });
   const setWho = (w) => cookie(COOKIE, sign({ ...w, scope: 'apply' }, config.sessionSecret), { ...cookieBase, maxAge: Math.max(1, Math.round((w.exp - now()) / 1000)) });
@@ -149,7 +166,8 @@ export function createApply({ config, source, send: sendIn = null, fetchImpl = f
 
   function emailForm(res, w, { error = '', name = '', email = '', declined = null } = {}) {
     return html(res, error ? 400 : 200, 'Ask for access to Dev Studio', `
-      <p>You signed in to GitHub as <b>${esc(w.login)}</b>. This account cannot use Dev Studio yet.</p>
+      ${isMail(w) ? '<p>You can ask with your work email. Have a GitHub account? <a href="/auth/login">Sign in with GitHub</a> instead.</p>'
+        : `<p>You signed in to GitHub as <b>${esc(w.login)}</b>. This account cannot use Dev Studio yet.</p>`}
       ${declined ? `<div class="box">Ambivo said no to your last request. The reason: ${esc(declined)}</div><p>You can ask again.</p>` : ''}
       <p>Tell us who you are. We send a code to your work email to check it.</p>
       ${error ? `<p class="error">${esc(error)}</p>` : ''}
@@ -172,11 +190,14 @@ export function createApply({ config, source, send: sendIn = null, fetchImpl = f
       <form method="post" action="/apply/restart"><button class="link">Use another email</button></form>`, headers);
   }
 
-  function detailsForm(res, w, { error = '', f = {} } = {}) {
+  const declinedBox = (reason) => (reason ? `<div class="box">Ambivo said no to your last request. The reason: ${esc(reason)}</div>` : '');
+
+  function detailsForm(res, w, { error = '', f = {}, declined = null, headers = {} } = {}) {
     const opts = COUNTRIES.map(([c, n]) => `<option value="${c}"${f.country === c ? ' selected' : ''}>${esc(n)}</option>`).join('');
     const radio = (v) => `<label><input type="radio" name="builds" value="${v}" required${f.builds === v ? ' checked' : ''}> ${BUILDS[v]}</label>`;
     return html(res, error ? 400 : 200, 'Ask to become a partner', `
       <p>Your email <b>${esc(w.email)}</b> is checked. No Ambivo partner uses its domain yet.</p>
+      ${declinedBox(declined)}
       <p>Tell us about your company. Ambivo reviews each request.</p>
       ${error ? `<p class="error">${esc(error)}</p>` : ''}
       <form method="post" action="/apply/details">
@@ -188,47 +209,78 @@ export function createApply({ config, source, send: sendIn = null, fetchImpl = f
         <textarea id="about" name="about" required minlength="10" maxlength="2000">${esc(f.about)}</textarea>
         <button>Send my request</button>
       </form>
-      <form method="post" action="/apply/restart"><button class="link">Use another email</button></form>`);
+      <form method="post" action="/apply/restart"><button class="link">Use another email</button></form>`, headers);
   }
 
-  function waitingPage(res, a) {
+  function waitingPage(res, a, headers = {}) {
     const join = a.kind === 'join';
     return html(res, 200, 'Your request is with Ambivo', `
       <p>${join
         ? `You asked to join <b>${esc(a.company_name)}</b> in Dev Studio. Ask your company admin to tell Ambivo it is OK.`
         : `You asked for <b>${esc(a.company_name)}</b> to become an Ambivo partner.`}</p>
-      <p>We email <b>${esc(a.work_email)}</b> when you can sign in. Questions: <a href="mailto:dev-partner@ambivo.com">dev-partner@ambivo.com</a>.</p>`);
+      <p>We email <b>${esc(a.work_email)}</b> when you can sign in. Questions: <a href="mailto:dev-partner@ambivo.com">dev-partner@ambivo.com</a>.</p>`, headers);
   }
 
-  function problemPage(res, text, status = 503) {
-    return html(res, status, 'Dev Studio', `<p class="error">${esc(text)}</p><p><a href="/apply">Try again</a></p>`);
+  const codeSignIn = '<p>On the sign-in page, choose <b>Email me a sign-in code</b>.</p><p><a href="/">Go to sign in</a></p>';
+
+  function approvedPage(res, a, headers = {}) {
+    return html(res, 200, 'Your request was approved', `<p>You can sign in within 5 minutes. We also sent an email to <b>${esc(a.work_email)}</b>.</p>${a.github_login ? signInLink : codeSignIn}`, headers);
+  }
+
+  /** For an email already on the access list, checked with a code: how to sign in. Null when not listed. */
+  function listedPage(res, email, headers) {
+    const mine = source.entries().filter((e) => e.kind === 'user' && String(e.email || '').toLowerCase() === email);
+    if (!mine.length) return null;
+    const active = mine.find((e) => e.status === 'active');
+    if (!active) {
+      return html(res, 200, 'Your access is paused', `<p>Dev Studio access for <b>${esc(email)}</b> is paused.</p>
+        <p>Questions: <a href="mailto:dev-partner@ambivo.com">dev-partner@ambivo.com</a>.</p>`, headers), true;
+    }
+    return html(res, 200, 'You already have access', `<p><b>${esc(email)}</b> can already use Dev Studio.</p>${active.github ? signInLink : codeSignIn}`, headers), true;
+  }
+
+  function problemPage(res, text, status = 503, headers = {}) {
+    return html(res, status, 'Dev Studio', `<p class="error">${esc(text)}</p><p><a href="/apply">Try again</a></p>`, headers);
   }
 
   // ---- steps --------------------------------------------------------------------------------
 
-  /** The person's applications, or a page already sent when Ambivo did not answer. */
-  async function mine(res, w) {
-    try { return await source.applications(w.uid); }
-    catch (err) {
-      log(`apply: reading applications for ${w.login}: ${err.code || ''} ${err.message}`);
-      problemPage(res, 'Dev Studio cannot reach Ambivo right now. Try again in a few minutes.');
+  /**
+   * The person's applications, newest first, or null with a page already sent when Ambivo did not answer.
+   * By GitHub account, and by the work email once its code is right.
+   */
+  async function mine(res, w, headers = {}) {
+    try {
+      const byId = isMail(w) ? [] : await source.applications(w.uid);
+      const byMail = w.email ? await source.applicationsByEmail(w.email) : [];
+      const at = (a) => Number(a.created_ts) || Date.parse(a.submitted_date) / 1000 || 0;
+      return [...byId, ...byMail].sort((a, b) => at(b) - at(a));
+    } catch (err) {
+      log(`apply: reading applications for ${whoText(w)}: ${err.code || ''} ${err.message}`);
+      // The headers keep a checked email in the cookie, so trying again needs no new code.
+      problemPage(res, 'Dev Studio cannot reach Ambivo right now. Try again in a few minutes.', 503, headers);
       return null;
     }
   }
 
   async function show(res, w) {
+    // By email, nothing is read about an address until its code is right.
+    if (isMail(w) && !w.email) {
+      const c = codeFor(w);
+      return c ? codeForm(res, w, c) : emailForm(res, w);
+    }
+    if (isMail(w) && listedPage(res, w.email, {})) return;
     const apps = await mine(res, w);
     if (!apps) return;
     const pending = apps.find((a) => a.status === 'pending');
     if (pending) return waitingPage(res, pending);
     const last = apps[0];
-    if (last?.status === 'approved') {
-      return html(res, 200, 'Your request was approved', `<p>You can sign in within 5 minutes. We also sent an email to <b>${esc(last.work_email)}</b>.</p>${signInLink}`);
-    }
-    if (w.email) return detailsForm(res, w);
+    if (last?.status === 'approved') return approvedPage(res, last);
+    const declined = last?.status === 'declined' ? (last.decision_note || 'none given') : null;
+    if (w.email) return detailsForm(res, w, { declined: isMail(w) ? declined : null });
     const c = codeFor(w);
     if (c) return codeForm(res, w, c);
-    return emailForm(res, w, { declined: last?.status === 'declined' ? (last.decision_note || 'none given') : null });
+    return emailForm(res, w, { declined });
   }
 
   /** `siteMatch`: the partner whose domain the website is, for staff only. The applicant never sees it. */
@@ -240,7 +292,7 @@ export function createApply({ config, source, send: sendIn = null, fetchImpl = f
       '',
       `Name: ${a.full_name}`,
       `Email (checked with a code): ${a.work_email}${isFreeMail(emailDomain(a.work_email)) ? ' (personal email)' : ''}`,
-      `GitHub: ${a.github_login} (https://github.com/${a.github_login})`,
+      a.github_login ? `GitHub: ${a.github_login} (https://github.com/${a.github_login})` : 'GitHub: none. They sign in with a code sent to their email.',
       ...(join ? [] : [`Website: ${a.website || '(none)'}`, ...(siteMatch ? [`Website matches partner ${siteMatch.company}`] : []), `Country: ${COUNTRY.get(a.country) || a.country}`, `Builds: ${BUILDS[a.builds] || a.builds}`, '', a.about]),
       '',
       `Approve or decline: ${ap.reviewUrl}/applications/${id}`,
@@ -249,25 +301,40 @@ export function createApply({ config, source, send: sendIn = null, fetchImpl = f
     catch (err) { log(`apply: emailing staff about application ${id}: ${err.message}`); }
   }
 
-  async function file(res, w, data, staff = {}) {
-    const apps = await mine(res, w);
+  async function file(res, w, data, staff = {}, headers = {}) {
+    const apps = await mine(res, w, headers);
     if (!apps) return null;
     const pending = apps.find((a) => a.status === 'pending');
-    if (pending) { waitingPage(res, pending); return null; }
+    if (pending) { waitingPage(res, pending, headers); return null; }
+    // By email there is no GitHub account: both fields are sent empty (Ambivo requires them to be there).
     const a = {
-      status: 'pending', github_login: w.login.toLowerCase(), github_id: w.uid, full_name: w.name, work_email: w.email,
+      status: 'pending', github_login: isMail(w) ? '' : w.login.toLowerCase(), github_id: isMail(w) ? '' : w.uid, full_name: w.name, work_email: w.email,
       email_verified_date: new Date(w.verifiedAt).toISOString(), submitted_date: new Date(now()).toISOString(), ...data,
     };
     let id;
     try { id = await source.addApplication(a); }
     catch (err) {
-      log(`apply: saving the application of ${w.login}: ${err.code || ''} ${err.message}`);
-      problemPage(res, 'Dev Studio could not send your request to Ambivo. Try again in a few minutes.');
+      log(`apply: saving the application of ${whoText(w)}: ${err.code || ''} ${err.message}`);
+      problemPage(res, 'Dev Studio could not send your request to Ambivo. Try again in a few minutes.', 503, headers);
       return null;
     }
-    log(`apply: ${a.kind} application ${id} from ${w.login} (${emailDomain(w.email)})`);
+    log(`apply: ${a.kind} application ${id} from ${whoText(w)} (${emailDomain(w.email)})`);
     await notifyStaff(a, id, staff);
     return a;
+  }
+
+  /** Why no code may be sent now, or ''. */
+  function sendLimit(req, w, email, domain) {
+    const mail = isMail(w);
+    if ((mail ? allByEmail.count('*', HOUR) >= EMAIL_PATH_ALL_HOUR : all.count('*', HOUR) >= CODES_ALL_HOUR)) return 'Dev Studio is busy. Try again in an hour.';
+    if (mail && byCaller.count(callerOf(req), DAY) >= CODES_PER_CALLER_DAY) return 'Too many codes were asked for today. Try again tomorrow.';
+    if (mail && byCaller.count(callerOf(req), HOUR) >= CODES_PER_CALLER_HOUR) return 'Too many codes were asked for. Try again in an hour.';
+    if (!mail && byAccount.count(w.uid, HOUR) >= CODES_PER_PERSON_HOUR) return 'Too many codes were sent. Try again in an hour.';
+    if (wrong.count(email, DAY) >= WRONG_PER_ADDRESS_DAY) return 'Too many wrong codes were entered for this email today. Try again tomorrow.';
+    if (byAddress.count(email, DAY) >= CODES_PER_ADDRESS_DAY) return 'Too many codes were sent to this email today. Try again tomorrow.';
+    if (byAddress.count(email, HOUR) >= CODES_PER_ADDRESS_HOUR) return 'Too many codes were sent to this email. Try again in an hour.';
+    if (byDomain.count(`${mail ? 'mail' : 'gh'}:${domain}`, HOUR) >= CODES_PER_DOMAIN_HOUR) return `Too many codes were sent to ${domain} addresses. Try again in an hour.`;
+    return '';
   }
 
   async function postEmail(req, res, w) {
@@ -276,32 +343,31 @@ export function createApply({ config, source, send: sendIn = null, fetchImpl = f
     const email = clean(f.email, 200).toLowerCase();
     if (name.length < 2) return emailForm(res, w, { error: 'Enter your full name.', name, email });
     if (!EMAIL.test(email) || !emailDomain(email)) return emailForm(res, w, { error: 'Enter an email address like name@company.com.', name, email });
-    // A request already waiting needs no code: show where it stands.
-    const apps = await mine(res, w);
-    if (!apps) return;
-    const pending = apps.find((a) => a.status === 'pending');
-    if (pending) return waitingPage(res, pending);
+    // A request already waiting needs no code: show where it stands. By email this waits for the code.
+    if (!isMail(w)) {
+      const apps = await mine(res, { ...w, email: undefined });
+      if (!apps) return;
+      const pending = apps.find((a) => a.status === 'pending');
+      if (pending) return waitingPage(res, pending);
+    }
     const domain = emailDomain(email);
-    const limit = all.count('*', HOUR) >= CODES_ALL_HOUR ? 'Dev Studio is busy. Try again in an hour.'
-      : byAccount.count(w.uid, HOUR) >= CODES_PER_PERSON_HOUR ? 'Too many codes were sent. Try again in an hour.'
-        : wrong.count(email, DAY) >= WRONG_PER_ADDRESS_DAY ? 'Too many wrong codes were entered for this email today. Try again tomorrow.'
-          : byAddress.count(email, DAY) >= CODES_PER_ADDRESS_DAY ? 'Too many codes were sent to this email today. Try again tomorrow.'
-            : byAddress.count(email, HOUR) >= CODES_PER_ADDRESS_HOUR ? 'Too many codes were sent to this email. Try again in an hour.'
-              : byDomain.count(domain, HOUR) >= CODES_PER_DOMAIN_HOUR ? `Too many codes were sent to ${domain} addresses. Try again in an hour.`
-                : '';
+    const limit = sendLimit(req, w, email, domain);
     if (limit) {
-      log(`apply: code refused for ${w.login} (${domain}): ${limit}`);
+      log(`apply: code refused for ${whoText(w)} (${domain}): ${limit}`);
       return emailForm(res, w, { error: limit, name, email });
     }
     // Counted before sending, so a send that fails still counts.
-    byAccount.add(w.uid); byAddress.add(email); byDomain.add(domain); all.add('*');
+    byAddress.add(email); byDomain.add(`${isMail(w) ? 'mail' : 'gh'}:${domain}`);
+    if (isMail(w)) { byCaller.add(callerOf(req)); allByEmail.add('*'); }
+    else { byAccount.add(w.uid); all.add('*'); }
+    for (const [k, held] of codes) if (held.exp <= now()) codes.delete(k);
     const t = now();
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     try {
       await send({ to: email, subject: `Your Dev Studio code: ${code}`,
         text: `Your Dev Studio code is ${code}.\n\nEnter it in Dev Studio within 15 minutes.\n\nIf you did not ask for this code, you can ignore this email.\n` });
     } catch (err) {
-      log(`apply: sending a code for ${w.login}: ${err.message}`);
+      log(`apply: sending a code for ${whoText(w)}: ${err.message}`);
       const error = ADDRESS_REFUSED.test(err.message) && !/not verified/i.test(err.message)
         ? 'We could not send email to this address. Check it, or use another email.'
         : 'We could not send the code right now. Try again in a few minutes.';
@@ -311,7 +377,9 @@ export function createApply({ config, source, send: sendIn = null, fetchImpl = f
     const cid = randomBytes(12).toString('base64url');
     const c = { uid: w.uid, cid, email, name, hash: sha(`${w.uid}:${code}`), exp: t + CODE_MS, tries: 0 };
     codes.set(w.uid, c);
-    return codeForm(res, w, c, '', { 'Set-Cookie': setWho({ ...w, cid }) });
+    // A new code starts over: an email checked earlier is dropped from the cookie.
+    const { email: _email, name: _name, verifiedAt: _at, ...base } = w;
+    return codeForm(res, w, c, '', { 'Set-Cookie': setWho({ ...base, cid }) });
   }
 
   async function postCode(req, res, w) {
@@ -319,7 +387,7 @@ export function createApply({ config, source, send: sendIn = null, fetchImpl = f
     const c = codeFor(w);
     if (!c) {
       const held = codes.get(w.uid);
-      if (held && held.exp > now()) log(`apply: a code for ${w.login} was sent with another sign-in; refused`);
+      if (held && held.exp > now()) log(`apply: a code for ${whoText(w)} was sent with another sign-in; refused`);
       else codes.delete(w.uid);
       return emailForm(res, w, { error: 'Your code has run out. Ask for a new one.' });
     }
@@ -340,19 +408,28 @@ export function createApply({ config, source, send: sendIn = null, fetchImpl = f
     const { cid, ...base } = w;
     const v = { ...base, email: c.email, name: c.name, verifiedAt: now(), exp: now() + COOKIE_HOURS * 3600_000 };
     const headers = { 'Set-Cookie': setWho(v) };
+    if (isMail(w) && listedPage(res, v.email, headers)) return;
+    const apps = await mine(res, v, headers);
+    if (!apps) return;
+    const pending = apps.find((a) => a.status === 'pending');
+    if (pending) return waitingPage(res, pending, headers);
     const match = source.partnerForEmail(c.email);
-    if (!match) { res.writeHead(303, { Location: '/apply', ...headers }); return res.end(); }
+    // No partner uses the domain: GET /apply shows where an email stands, or asks for the company.
+    if (!match || (isMail(w) && apps[0]?.status === 'approved')) { res.writeHead(303, { Location: '/apply', ...headers }); return res.end(); }
+    const declined = isMail(w) && apps[0]?.status === 'declined' ? (apps[0].decision_note || 'none given') : null;
     // The company is already a partner: its people are added by Ambivo, with the company's say-so.
-    const a = await file(res, v, { kind: 'join', partner_id: match.partner_id, company_name: match.company });
+    const a = await file(res, v, { kind: 'join', partner_id: match.partner_id, company_name: match.company }, {}, headers);
     if (!a) return;
     return html(res, 200, 'Your company is already a partner', `
+      ${declinedBox(declined)}
       <p><b>${esc(match.company)}</b> already works with Ambivo. Ask your company admin to add you.</p>
-      <p>We sent Ambivo your request to join, with your GitHub name <b>${esc(v.login)}</b>. Ambivo checks with your company first.</p>
+      <p>We sent Ambivo your request to join${isMail(v) ? '' : `, with your GitHub name <b>${esc(v.login)}</b>`}. Ambivo checks with your company first.</p>
       <p>We email <b>${esc(v.email)}</b> when you can sign in.</p>`, headers);
   }
 
   async function postDetails(req, res, w) {
     if (!w.email) { res.writeHead(303, { Location: '/apply' }); return res.end(); }
+    if (isMail(w) && listedPage(res, w.email, {})) return;
     const f = await readForm(req);
     const form = { company: clean(f.company, 120), website: clean(f.website, 200), country: clean(f.country, 2).toUpperCase(), builds: clean(f.builds, 10), about: String(f.about ?? '').trim().slice(0, 2000) };
     const fail = (error) => detailsForm(res, w, { error, f: form });
@@ -380,8 +457,12 @@ export function createApply({ config, source, send: sendIn = null, fetchImpl = f
   async function handle(req, res, url) {
     if (url.pathname !== '/apply' && !url.pathname.startsWith('/apply/')) return false;
     if (!ap.on) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return true; }
-    const w = who(req);
+    let w = who(req);
+    if (w?.via === 'email' && !byEmail) w = null;
+    // By email a visitor starts with no cookie: the first form is shown, and sending it makes one.
+    if (!w?.uid && byEmail && ((req.method === 'GET' && url.pathname === '/apply') || (req.method === 'POST' && url.pathname === '/apply/email'))) w = newVisitor();
     if (!w?.uid) {
+      if (byEmail && req.method !== 'GET') return problemPage(res, 'Your session has ended. Start again.', 401), true;
       if (req.method === 'GET') return html(res, 200, 'Ask for access to Dev Studio', `<p>Sign in with GitHub first. Then you can ask for access.</p>${signInLink}`), true;
       return problemPage(res, 'Your session has ended. Sign in with GitHub again.', 401), true;
     }
@@ -406,5 +487,5 @@ export function createApply({ config, source, send: sendIn = null, fetchImpl = f
     return true;
   }
 
-  return { handle, startCookie, cookieName: COOKIE, on: !!ap.on };
+  return { handle, startCookie, cookieName: COOKIE, on: !!ap.on, byEmail };
 }

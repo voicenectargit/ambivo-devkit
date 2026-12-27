@@ -236,7 +236,7 @@
   <form method="dialog" id="keyForm">
     <h3 id="keyTitle">Enter your Claude key</h3>
     <p id="keyText"></p>
-    <input id="keyInput" type="password" autocomplete="off" placeholder="sk-ant-…" />
+    <input id="keyInput" type="password" autocomplete="new-password" placeholder="sk-ant-…" />
     <div class="err" id="keyErr" role="alert"></div>
     <div class="row"><button type="button" class="text" id="keyCancel">Cancel</button><button id="keySave">Save key</button></div>
   </form>
@@ -539,11 +539,11 @@
     </label>
     <label id="newKey">Your Claude key
       <small>An Anthropic API key (sk-ant-api…), or a Claude subscription token (sk-ant-oat…) from <code>claude setup-token</code>. Dev Studio saves it for your account, encrypted. You can delete it at any time.</small>
-      <input name="anthropicKey" type="password" autocomplete="off" placeholder="sk-ant-…" />
+      <input name="anthropicKey" type="password" autocomplete="new-password" placeholder="sk-ant-…" />
     </label>
     <label id="newOaKey" hidden>Your OpenAI key
       <small>An OpenAI API key from platform.openai.com. It starts with sk-. Dev Studio saves it for your account, encrypted. You can delete it at any time.</small>
-      <input name="openaiKey" type="password" autocomplete="off" placeholder="sk-…" />
+      <input name="openaiKey" type="password" autocomplete="new-password" placeholder="sk-…" />
     </label>
     <p id="savedKey" hidden></p>
     <div class="signin" id="signin">Checking your Ambivo sign-in…</div>
@@ -658,8 +658,12 @@ function showNew() {
     const saved = !!me?.[KEYS[provider].flag] || signedIn;
     $('#newKey').hidden = provider !== 'claude' || saved;
     $('#newOaKey').hidden = provider !== 'openai' || saved;
-    $('#newKey input').required = !$('#newKey').hidden;
-    $('#newOaKey input').required = !$('#newOaKey').hidden;
+    // A hidden key box is disabled, so whatever a browser or password manager put in it is not sent.
+    for (const box of [$('#newKey'), $('#newOaKey')]) {
+      const input = $('input', box);
+      input.required = !box.hidden;
+      input.disabled = box.hidden;
+    }
     $('#savedKey').hidden = !saved;
     $('#savedKey').textContent = signedIn && !me?.[KEYS[provider].flag]
       ? 'Dev Studio will use your Claude Code sign-in in this container.'
@@ -2803,7 +2807,41 @@ $('#ambSignOutBtn').onclick = async () => {
 };
 $('#signOutBtn').onclick = async () => { await api('/auth/logout', { method: 'POST' }); location.reload(); };
 
-// ways: { github, ambivo } from /api/me. A page whose session ended asks again before showing buttons.
+function codeSignIn() {
+  let waiting = false;
+  const show = (code) => {
+    $('#codeForm').hidden = !code; $('#useCode').closest('p').hidden = code;
+    if ($('#entryForm')) $('#entryForm').hidden = code;
+    (code ? $('#codeEmail') : $('#entryEmail'))?.focus();
+  };
+  $('#useCode').onclick = () => show(true);
+  $('#usePassword').onclick = () => show(false);
+  $('#codeForm').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const go = $('#codeGo'), err = $('#codeErr');
+    err.textContent = ''; go.disabled = true;
+    try {
+      const r = waiting
+        ? await api('/auth/email/code', { method: 'POST', body: JSON.stringify({ code: $('#codeValue').value }) })
+        : await api('/auth/email/start', { method: 'POST', body: JSON.stringify({ email: $('#codeEmail').value }) });
+      if (r.needCode) {
+        waiting = true;
+        $('#codeEmail').disabled = true; $('#codeRow').hidden = false; $('#codeValue').required = true; $('#codeValue').focus();
+        $('#codeText').textContent = 'If this email can use a code, we sent one. Enter it here. No email? Check the address with your Ambivo contact.';
+        go.textContent = 'Check code';
+      } else if (r.ok) location.reload();
+    } catch (e) {
+      err.textContent = e.message;
+      if (e.restart) {
+        waiting = false;
+        $('#codeEmail').disabled = false; $('#codeRow').hidden = true; $('#codeValue').required = false; $('#codeValue').value = '';
+        $('#codeText').textContent = ''; go.textContent = 'Email me a code';
+      }
+    } finally { go.disabled = false; }
+  };
+}
+
+// ways: { github, ambivo, code } from /api/me. A page whose session ended asks again before showing buttons.
 function showSignInPage(ended = false, canApply = false, ways = null) {
   $('#newBtn').disabled = true;
   $('#importBtn').disabled = true;
@@ -2817,7 +2855,19 @@ function showSignInPage(ended = false, canApply = false, ways = null) {
   const why = ended ? 'Your Dev Studio sign-in has ended. Sign in again to carry on. Your apps and their work are kept.'
     : 'Sign in to build Ambivo apps.';
   // A GitHub account not on the list is taken to a form to ask for access (apply.mjs).
-  const ask = canApply && !ended && ways.github ? '<p>New to Dev Studio? Sign in with GitHub first. Then you can ask for access.</p>' : '';
+  const ask = !canApply || ended ? ''
+    : ways.code ? '<p>New to Dev Studio? <a href="/apply">Ask for access with your work email</a></p>'
+      : ways.github ? '<p>New to Dev Studio? Sign in with GitHub first. Then you can ask for access.</p>' : '';
+  // For people added without a GitHub name: a code sent to their work email, one click away.
+  const byCode = ways.code ? `<p><button id="useCode" type="button" class="text">Email me a sign-in code</button></p>
+    <form id="codeForm" class="entry" hidden>
+      <label>Work email <input id="codeEmail" type="email" autocomplete="email" maxlength="100" required /></label>
+      <label id="codeRow" hidden>Sign-in code <input id="codeValue" inputmode="numeric" autocomplete="one-time-code" maxlength="8" /></label>
+      <p id="codeText"></p>
+      <p id="codeErr" class="err" role="alert"></p>
+      <p><button id="codeGo" type="submit">Email me a code</button></p>
+      <p><button id="usePassword" type="button" class="text">Use my password</button></p>
+    </form>` : '';
   const form = ways.ambivo ? `<form id="entryForm" class="entry">
       <label>Email <input id="entryEmail" type="email" autocomplete="username" maxlength="100" required /></label>
       <label>Password <input id="entryPassword" type="password" autocomplete="current-password" maxlength="128" required /></label>
@@ -2827,7 +2877,8 @@ function showSignInPage(ended = false, canApply = false, ways = null) {
       <p><button id="entryGo" type="submit">Sign in</button></p>
     </form>` : '';
   const gh = ways.github ? `<p><button id="ghSignIn" type="button"${ways.ambivo ? ' class="text"' : ''}>Sign in with GitHub</button></p>` : '';
-  $('#main').innerHTML = `<div class="empty"><h2>Dev Studio</h2><p>${why}</p>${form}${gh}${ask}</div>`;
+  $('#main').innerHTML = `<div class="empty"><h2>Dev Studio</h2><p>${why}</p>${form}${byCode}${gh}${ask}</div>`;
+  if (ways.code) codeSignIn();
   if (ways.github) $('#ghSignIn').onclick = () => { location.href = '/auth/login'; };
   if (!ways.ambivo) return;
   // Email and password first. When Ambivo emails a sign-in code, the same form asks for it.

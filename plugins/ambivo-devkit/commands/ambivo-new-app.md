@@ -64,6 +64,8 @@ Find out, in the user's own words:
   database, collections or backend service; every stored thing is a custom object (see that skill).
 - Never ask for data from another company, or for a view across companies. Every screen shows one tenant's data.
 - Who may see and change what. Does a manager approve anything?
+- Calendars, shared files or taking payments: if the client uses any of these, ask which services and
+  follow the `ambivo-connectors` skill. The sandbox does not show what the client has connected.
 - For many clients: does a company usually work at one site or several? (Ask about the shape of the
   work, not a list of sites.)
 

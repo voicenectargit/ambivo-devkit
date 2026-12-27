@@ -39,7 +39,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { startSignIn, finishSignIn, signOut as ambivoSignOut, jwtTenant } from './ambivo-signin.mjs';
 import { jobsFromFile, secretProblem, coreCall } from './appjobs.mjs';
 import { isExpired, expiredText, notTakenText } from './expiry.mjs';
-import { objectsFromInstallFile, reachesOutside } from './deploy.mjs';
+import { objectsFromInstallFile, reachesOutside, approveServices } from './deploy.mjs';
 import { parseTar } from './github.mjs';
 import { fingerprint } from './fingerprint.mjs';
 import { reviewTarKey } from './review.mjs';
@@ -440,7 +440,7 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
   const shown = (meta) => ({ email: meta.email, company: meta.tenantName, until: meta.until, appName: meta.appName,
     publisher: meta.publisher, appVersion: meta.appVersion, installedVersion: meta.installedVersion ?? null,
     summary: meta.summary || '', objects: meta.objects || [], jobs: meta.jobs || [], secrets: meta.secrets || [],
-    quota: meta.quota || null, expiresOn: meta.expiresOn || null });
+    services: meta.services || [], quota: meta.quota || null, expiresOn: meta.expiresOn || null });
 
   async function info(listingId, visit) {
     if (!LISTING_ID_RE.test(String(listingId))) return badListing;
@@ -516,6 +516,7 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
       appName: b.listing.name || b.meta.appKey, summary: b.listing.summary || '', publisher: b.listing.publisher_company_name || '',
       appVersion: b.version, installedVersion, objects: b.meta.objects || [], jobs: b.meta.jobs || [], secrets: b.meta.secrets || [],
       quota: quotaShown(q.check), expiresOn: project?.expiresOn || null,
+      services: q.check?.services || [],
     };
     await sessions.save(key, JSON.stringify({ token: session.token, apiUrl: session.apiUrl, connectionId: session.connectionId, tenantId: session.tenantId }), meta);
     log(`market ${listingId}: ${session.email} of ${session.tenantName} signed in and passed the checks`);
@@ -768,7 +769,11 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
       // unset, which on a partner cluster sent the admin's token to Ambivo instead of the cluster's Core.
       const env = { AMBIVO_TOKEN: s.token, AMBIVO_API_URL: s.apiUrl || config.ambivoApi };
       let refused = null;
-      for (const sec of needed) {
+      if (q.check?.services?.length) {
+        const problem = await approveServices(core, b.meta.certificate);
+        if (problem) refused = `Error: ${problem}`;
+      }
+      for (const sec of refused ? [] : needed) {
         const c = await coreCall(core, 'PUT', `app_job/secret/${encodeURIComponent(b.meta.jobsAppKey || b.meta.appKey)}/${encodeURIComponent(sec.name)}`,
           { value: given[sec.name], host: sec.host });
         if (!c.ok) { refused = `Error: The ${sec.label || sec.name} was not saved: ${c.error}`; break; }

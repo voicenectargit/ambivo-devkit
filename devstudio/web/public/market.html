@@ -51,6 +51,11 @@
       <h2>Your custom object limit</h2>
       <ul class="objects" id="quota"></ul>
     </div>
+    <div id="servicesAbout" hidden>
+      <h2>It uses these connections</h2>
+      <ul class="objects" id="services"></ul>
+      <p class="muted">Installing approves this.</p>
+    </div>
     <div id="jobsAbout" hidden>
       <h2 id="jobsTitle"></h2>
       <ul class="objects" id="jobs"></ul>
@@ -136,6 +141,22 @@
       ul.append(li);
     }
     quotaLines(info.quota);
+    const SERVICES = {
+      calendar: 'The calendar of the person using it',
+      drive: 'The Google Drive or OneDrive files of the person using it',
+      mailbox: 'The email of the person using it',
+      card_payments: 'Card payments to your company through Stripe',
+      paypal_me: "Your company's PayPal.Me link",
+      bank: "Your company's bank connection",
+    };
+    const services = info.services || [];
+    $('#servicesAbout').hidden = !services.length;
+    const sl = $('#services'); sl.textContent = '';
+    for (const s of services) {
+      const li = document.createElement('li');
+      li.textContent = SERVICES[s] || s;
+      sl.append(li);
+    }
     const jobs = info.jobs || [];
     $('#jobsAbout').hidden = !jobs.length;
     $('#jobsTitle').textContent = jobs.length === 1 ? 'It adds 1 scheduled job:' : `It adds ${jobs.length} scheduled jobs:`;

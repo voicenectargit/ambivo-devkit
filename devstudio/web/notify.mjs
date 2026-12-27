@@ -6,7 +6,7 @@
 //   accessEmail(...)     the subject and text
 //   createNotifier(...)  run(entries, activePeople), status()
 //
-// Who is emailed: a person entry that decide() lets in now (kind user, status active, GitHub id known)
+// Who is emailed: a person entry that decide() lets in now (kind user, status active, and a GitHub id known or no GitHub name)
 // with a work email and no record in NOTIFIED_KEY. Org entries are never emailed (no address), nor paused
 // people. Records live in one object, written with If-Match / If-None-Match, so two servers never send
 // twice: a server claims a person ('sending') before it sends, then marks them 'sent'. A claim older than
@@ -79,7 +79,9 @@ export function accessEmail({ name, company, github, back = false }) {
       `Hello ${first},`,
       '',
       line,
-      `Sign in at ${SIGN_IN_URL} with your GitHub account ${clean(github)}.`,
+      ...(clean(github)
+        ? [`Sign in at ${SIGN_IN_URL} with your GitHub account ${clean(github)}.`]
+        : [`Sign in at ${SIGN_IN_URL} with this email address.`, 'Dev Studio emails you a code.']),
       '',
       `The quick start guide: ${GUIDE_URL}`,
       '',
@@ -148,7 +150,7 @@ export function createNotifier({ notify, objects, send, log = console.log, now =
   function findProblems(doc, ready) {
     const out = [];
     for (const e of ready) {
-      const who = `${e.name || e.github} (${e.github})`;
+      const who = e.github ? `${e.name || e.github} (${e.github})` : (e.name || e.id);
       const rec = doc.people[e.id];
       if (rec?.state === 'sent') continue;
       if (!e.email) out.push(`${who} can sign in but has no work email in the Partner Program. Dev Studio sent no access email.`);
@@ -164,7 +166,7 @@ export function createNotifier({ notify, objects, send, log = console.log, now =
    */
   async function run(entries, active = []) {
     try {
-      const ready = entries.filter((e) => e.kind === 'user' && e.status === 'active' && e.github_id && String(e.id).startsWith('pp-person-'));
+      const ready = entries.filter((e) => e.kind === 'user' && e.status === 'active' && (e.github_id || !e.github) && String(e.id).startsWith('pp-person-'));
       const activeIds = new Set([...active.map((p) => p.id), ...ready.map((e) => e.id)]);
       let { doc } = await load();
       if (!doc) {
@@ -181,7 +183,7 @@ export function createNotifier({ notify, objects, send, log = console.log, now =
         const t = now();
         for (const id of Object.keys(d.people)) {
           if (activeIds.has(id)) continue;
-          removed.push(d.people[id].github);
+          removed.push(d.people[id].github || id);
           delete d.people[id];
           d.ended[id] = t;
           changed = true;
@@ -214,11 +216,11 @@ export function createNotifier({ notify, objects, send, log = console.log, now =
         try {
           await send({ from: notify.from, replyTo: notify.replyTo, to: e.email, subject: m.subject, text: m.text, configurationSet: notify.configurationSet });
           results.push({ e, ok: true, back });
-          log(`partner program notify: sent the access ${back ? '"back" ' : ''}email to ${e.github} (${e.id})`);
+          log(`partner program notify: sent the access ${back ? '"back" ' : ''}email to ${e.github || e.name} (${e.id})`);
         } catch (err) {
           const n = tries + 1;
           results.push({ e, ok: false, back, tries: n, error: String(err.message || err).slice(0, 300) });
-          log(`partner program notify: sending to ${e.github} (${e.id}) failed, try ${n} of ${MAX_TRIES}${n >= MAX_TRIES ? ', giving up' : ', tried again at the next read'}: ${err.message}`);
+          log(`partner program notify: sending to ${e.github || e.name} (${e.id}) failed, try ${n} of ${MAX_TRIES}${n >= MAX_TRIES ? ', giving up' : ', tried again at the next read'}: ${err.message}`);
         }
       }
 
@@ -234,7 +236,7 @@ export function createNotifier({ notify, objects, send, log = console.log, now =
             d.people[x.e.id] = { state: 'sent', sentAt: t, github: x.e.github, email: x.e.email, ...(x.back ? { back: true } : {}) };
           } else {
             d.people[x.e.id] = { state: x.tries >= MAX_TRIES ? 'gave-up' : 'failed', github: x.e.github, email: x.e.email, tries: x.tries, back: x.back, lastError: x.error, lastTriedAt: t };
-            d.lastSendError = { at: t, github: x.e.github, message: x.error };
+            d.lastSendError = { at: t, github: x.e.github || x.e.id, message: x.error };
           }
         }
         if (results.some((x) => x.ok) && !results.some((x) => !x.ok) && d.lastSendError) { d.lastSendError = null; changed = true; }

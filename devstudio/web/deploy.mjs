@@ -47,6 +47,20 @@ const linkKey = (hash) => `deploylinks/${hash}.json`;
 const triesKey = (hash) => `ratelimit/deploy-sign-in/${hash}.json`;
 
 /** The object list and version from an app-objects.json text, for the admin's preview. */
+/** The connected services app-objects.json declares. Core checks the names and signs the same list. */
+const servicesOf = (cfg) => (Array.isArray(cfg?.services) ? [...new Set(cfg.services.filter((s) => typeof s === 'string'))].sort() : []);
+
+/** Records the admin's approval of the services an app's certificate lists, before the install step runs.
+ *  `certificate` is the app's certificate file. Returns null, or what to tell the admin. An Ambivo server
+ *  without the route signs no services and asks for none. */
+export async function approveServices(core, certificate) {
+  let certId;
+  try { certId = JSON.parse(certificate)?.certificate?.cert_id; } catch { /* no certificate */ }
+  if (!certId) return 'This version has no certificate. Ask the app\'s maker for a new one.';
+  const r = await coreCall(core, 'POST', 'app_consent', { cert_id: certId });
+  return r.ok || r.code === 'NO_APP_JOBS' ? null : `The connections were not approved: ${r.error}`;
+}
+
 export function objectsFromInstallFile(text) {
   let cfg;
   try { cfg = JSON.parse(text); } catch { return null; }
@@ -56,6 +70,7 @@ export function objectsFromInstallFile(text) {
     appVersion: typeof cfg.app_version === 'string' ? cfg.app_version : '',
     objects: objs.filter((o) => o && typeof o.collection_id === 'string')
       .map((o) => ({ id: o.collection_id, name: typeof o.name === 'string' && o.name ? o.name : o.collection_id })),
+    ...(servicesOf(cfg).length ? { services: servicesOf(cfg) } : {}),
   };
 }
 
@@ -136,7 +151,7 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     const now = Date.now();
     const rec = {
       projectId: id, ownerId: String(user.id), ownerLogin: user.login || '', appName: project.name,
-      appId: appIdIn(frozenCfg), appVersion: frozen.appVersion, objects: frozen.objects, codeSha256: cert.codeSha256, certificate: cert.certificate, created: now, exp: now + DEPLOY_LINK_MS, status: 'open',
+      appId: appIdIn(frozenCfg), appVersion: frozen.appVersion, objects: frozen.objects, codeSha256: cert.codeSha256, certificate: cert.certificate, ...(frozen.services ? { services: frozen.services } : {}), created: now, exp: now + DEPLOY_LINK_MS, status: 'open',
       ...(frozenJobsParsed ? { appKey: frozenJobsParsed.appKey, jobs: frozenJobsParsed.jobs, secrets: frozenJobsParsed.secrets } : {}),
     };
     await putJson(linkKey(hash), rec, { ifNoneMatch: '*' });
@@ -198,7 +213,7 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     if (l.error) return l.error;
     const s = await sessionInfo(l.hash);
     return [200, { appName: l.rec.appName, appVersion: l.rec.appVersion, objects: l.rec.objects, partner: l.rec.ownerLogin,
-      jobs: l.rec.jobs ?? [], secrets: l.rec.secrets ?? [],
+      jobs: l.rec.jobs ?? [], secrets: l.rec.secrets ?? [], services: l.rec.services ?? [],
       exp: l.rec.exp, status: l.rec.status, expiresOn: l.expiresOn, ...(s ? { signedIn: s } : {}) }];
   }
 
@@ -349,7 +364,11 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
       const env = { AMBIVO_TOKEN: s.token, AMBIVO_API_URL: s.apiUrl || config.ambivoApi };
       // The secrets first, so the jobs the install step adds can run at once. A refusal stops the install.
       let refused = null;
-      for (const sec of needed) {
+      if (l.rec.services?.length) {
+        const problem = await approveServices({ fetchImpl, apiUrl: s.apiUrl || config.ambivoApi, token: s.token }, l.rec.certificate);
+        if (problem) refused = `Error: ${problem}`;
+      }
+      for (const sec of refused ? [] : needed) {
         const c = await coreCall({ fetchImpl, apiUrl: s.apiUrl || config.ambivoApi, token: s.token }, 'PUT',
           `app_job/secret/${encodeURIComponent(l.rec.appKey)}/${encodeURIComponent(sec.name)}`, { value: given[sec.name], host: sec.host });
         if (!c.ok) { refused = `Error: The ${sec.label || sec.name} was not saved: ${c.error}`; break; }

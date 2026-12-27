@@ -180,3 +180,8 @@ per client tenant by that tenant's admin:
 - `install.mjs` was run against the sandbox tenant twice, and the second run changed nothing.
 - install.mjs sends `app_certificate` from `ambivo-certificate.json` on every create and update, and
   the current `app_version` was submitted for Ambivo's review (approval writes the certificate).
+
+## Clearing a date
+
+On an update, send `null` to remove a date the object does not require. A required date is refused with
+`INVALID_DATE_FORMAT`; keep it and change a flag instead. A new record simply leaves the field out.

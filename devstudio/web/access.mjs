@@ -26,6 +26,8 @@
 //   'domain'    DEVSTUDIO_ALLOWED_EMAIL_DOMAINS names the      gid = the uid, gname = the domain
 //               email's domain (a private install only). The domain must equal a listed one:
 //               x.antriksh.com and evil-antriksh.com do not match antriksh.com.
+//   A sign-in by emailed code (emailcode.mjs, not on a private install) is for an entry with an email and
+//   no GitHub name. Its uid is "eml-<entry id>", checked again by the same entry rules.
 //   <entry id>  an active user entry with that email           gid = the uid, gname = the email
 //               (not on a private install). Partner Program entries carry the work email; local ones
 //               may have none and then never match. A paused user entry for the email refuses.
@@ -64,7 +66,8 @@ const entryNames = (e, acct) => (e.github_id ? String(e.github_id) === String(ac
 /** An Ambivo account's session uid. GitHub ids are numbers, so the two never meet. */
 export const AMBIVO_UID = (userid) => `amb-${userid}`;
 const AMBIVO_USERID = /^[A-Za-z0-9_-]{1,56}$/;
-const isAmbivoSession = (s) => String(s?.uid ?? '').startsWith('amb-');
+/** Signed in by email address: with an Ambivo account, or with a code sent to it. */
+export const isEmailUid = (uid) => /^(amb|eml)-/.test(String(uid ?? ''));
 const entryHasEmail = (e, email) => e.kind === 'user' && !!e.email && lower(e.email) === email;
 
 export const MANAGED_MESSAGE = 'Access is managed in the Partner Program app. Change it there.';
@@ -263,6 +266,22 @@ export function createAccess({ objects = null, dataDir, now = () => Date.now(), 
       return e ? as(e.id, email) : { ok: false };
     },
     /**
+     * May the person who typed the emailed code sign in? Only someone listed with no GitHub name: a
+     * person with one keeps their GitHub account and its apps. A paused entry for the email refuses.
+     * The uid is made from the entry's id, so a corrected address keeps the person's apps, and an
+     * address given to someone else in a new entry does not open them. Never on a private install.
+     */
+    async decideEmail(email, { private: priv = false } = {}) {
+      const at = lower(email);
+      if (priv || !at) return { ok: false };
+      const entries = await list().catch(() => null);
+      if (!entries) return { ok: false };
+      const mine = entries.filter((x) => entryHasEmail(x, at));
+      if (mine.some((x) => x.status === 'paused')) return { ok: false, paused: true };
+      const e = mine.find((x) => x.status === 'active' && !x.github);
+      return e ? { ok: true, via: e.id, gid: `eml-${e.id}`, gname: at } : { ok: false };
+    },
+    /**
      * For a session already signed in: is the account that let it in still listed and active, and is
      * the user not paused? A session from before accounts were recorded (no gid) signs in again.
      * Org membership is checked at sign-in only; sessions end at sessionMaxDays at the latest.
@@ -270,7 +289,7 @@ export function createAccess({ objects = null, dataDir, now = () => Date.now(), 
      */
     async stillAllowed(s, floor = [], ambivo = {}) {
       if (!s?.via || !s.gid) return false;
-      if (isAmbivoSession(s)) return stillAmbivo(s, ambivo);
+      if (isEmailUid(s.uid)) return stillAmbivo(s, ambivo);
       const me = { id: String(s.uid), login: lower(s.login) };
       const entries = await list().catch(() => null);
       if (!entries) return s.via === 'floor' && parseNames(floor).some((f) => names(f, { id: String(s.gid), login: lower(s.gname) }));

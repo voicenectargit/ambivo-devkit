@@ -26,9 +26,11 @@ import { createImportLinks, fileReader, diskFree, LinkError, SWEEP_EVERY_MS } fr
  */
 export const IMPORT_QUOTA = { projects: 50, bytes: 5 * 1024 ** 3, reserveBytes: 2 * 1024 ** 3 };
 import { dataModelView, objectsSummaryFromText, OBJECTS_FILE, MODEL_DOC } from './datamodel.mjs';
-import { createAccess, parseNames, names } from './access.mjs';
+import { createAccess, parseNames, names, isEmailUid } from './access.mjs';
 import { createPartnerSource } from './partnersource.mjs';
 import { createApply } from './apply.mjs';
+import { createSes } from './notify.mjs';
+import { createEmailCode, CODE_MS as EMAIL_CODE_MS } from './emailcode.mjs';
 import { parsePhases, PhasesError, newPhases, mergePhases, importedPhases, findPhase, cannotStart, phasesView, openingPrompt, phase0Prompt, portPhase0Prompt,
   PHASE0, PHASES_FILE, PHASE_DOCS, PHASE_ID, handoffFile } from './phases.mjs';
 import { startSignIn, finishSignIn, signOut as ambivoSignOut, DEFAULT_API as AMBIVO_DEFAULT_API } from './ambivo-signin.mjs';
@@ -82,6 +84,8 @@ export function devStudioContext(serverMode, config = null) {
     'Never ask them to run a command. Run commands yourself when they are needed.',
     'To try the app, they click Preview at the top of the page. It runs the app from /work/app and opens it in a new tab.',
     'They sign in there with their sandbox account. Do not start your own dev server on port 4200; Preview uses it.',
+    'Dev Studio starts Preview when a phase starts, if the app is installed. It answers on http://localhost:4200, so take your',
+    'screenshots there. If nothing answers, say in your reply that you did not check the screens.',
     ...(serverMode ? ['If the Ambivo tools say there is no sign-in or it has ended, ask the partner to click "Sign in to your Ambivo sandbox" on the left of the page, then send their next message.'] : []),
     serverMode
       ? 'To take the code, they click Download zip or Push to GitHub. Do not run /ambivo-bundle or push to GitHub yourself.'
@@ -332,15 +336,12 @@ export const AMBIVO_ENDED = 'Your Ambivo sandbox sign-in has ended. Sign in agai
  *                        when config.partnerProg.on and `access` is not given.
  * @param keepAliveMs     how often an open event stream gets a comment line (KEEPALIVE_MS)
  */
-export function createApp({ config, driver, keys, github = null, ambivoSessions = null, projectStore = null, files = null, shares = null, openaiKeys = null, githubTokens = null, ambivoPending = null, deploySessions = null, deployPending = null, objects = null, access: accessIn = null, partnerSource: partnerSourceIn = null, fetchImpl = fetch, log = console.log, previewPoll = { tries: 90, ms: 2000 }, importMax = IMPORT_MAX, importQuota = IMPORT_QUOTA, diskFreeFn = diskFree, keepAliveMs = KEEPALIVE_MS, runInTimeoutMs = RUN_IN_TIMEOUT_MS, coreTimeoutMs = undefined, keyRelay = null, relayFetch = fetch }) {
+export function createApp({ config, driver, keys, github = null, ambivoSessions = null, projectStore = null, files = null, shares = null, openaiKeys = null, githubTokens = null, ambivoPending = null, deploySessions = null, deployPending = null, objects = null, access: accessIn = null, mailer = null, partnerSource: partnerSourceIn = null, fetchImpl = fetch, log = console.log, previewPoll = { tries: 90, ms: 2000 }, importMax = IMPORT_MAX, importQuota = IMPORT_QUOTA, diskFreeFn = diskFree, keepAliveMs = KEEPALIVE_MS, runInTimeoutMs = RUN_IN_TIMEOUT_MS, coreTimeoutMs = undefined, keyRelay = null, relayFetch = fetch }) {
   // The Partner Program source (config.partnerProg.on): who may sign in beyond the floor comes from there.
   const partnerSource = partnerSourceIn ?? (!accessIn && config.partnerProg?.on
     ? createPartnerSource({ config, fetchImpl, objects: objects || keys?.store || createLocalObjects(config.data), lookup: github ? (name) => github.lookup(name) : null, log })
     : null);
   partnerSource?.start();
-  // People not on the list ask for access (apply.mjs). Only in server mode, with the Partner Program.
-  const apply = config.serverMode && partnerSource && config.partnerProg?.apply?.on
-    ? createApply({ config, source: partnerSource, fetchImpl, log }) : null;
   const access = accessIn ?? createAccess({ objects: null, dataDir: config.data, lookup: github ? (name, token) => github.lookup(name, token) : null, source: partnerSource });
   // DEVSTUDIO_ADMINS is "login:id"; with the id, a renamed account keeps the right and the freed name gets nothing.
   const admins = parseNames(config.admins || []);
@@ -350,7 +351,17 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   // Sign in with GitHub: the GitHub App is set up and, on a private install, GitHub accounts are listed.
   // Without it an Ambivo-signed-in person can still connect GitHub to push, when the App is set up.
   const githubSignIn = !!github && (!config.private || (config.allowed || []).length > 0);
-  const isAmbivoUser = (user) => String(user?.id ?? '').startsWith('amb-');
+  const isAmbivoUser = (user) => isEmailUid(user?.id);
+  // A code emailed to a work address (emailcode.mjs): Ambivo's own install, with the access email set up.
+  const nc = config.partnerProg?.notify;
+  const sendMail = mailer ?? (nc?.on ? createSes({ region: nc.region, endpoint: nc.sesEndpoint, fetchImpl }).send : null);
+  const emailCode = config.serverMode && !config.private && sendMail
+    ? createEmailCode({ send: (m) => sendMail({ from: nc?.from, replyTo: nc?.replyTo, configurationSet: nc?.configurationSet, ...m }),
+      allowed: async (email) => (await access.decideEmail(email, ambivoRules)).ok, log }) : null;
+  // People not on the list ask for access (apply.mjs). Only in server mode, with the Partner Program.
+  // Without a GitHub account too, when a sign-in code can be emailed once they are approved.
+  const apply = config.serverMode && partnerSource && config.partnerProg?.apply?.on
+    ? createApply({ config, source: partnerSource, fetchImpl, log, byEmail: !!emailCode }) : null;
   // Who to ask about access. A private install is run by the partner, not by Ambivo.
   const askContact = config.private ? 'Ask the person who runs this Dev Studio.' : 'Ask your Ambivo contact.';
   const { serverMode } = config;
@@ -588,7 +599,14 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     return stopped;
   }
 
-  async function prepare(id) {
+  // One at a time for a project: a phase's Preview and its assistant both start the container.
+  const preparing = new Map();
+  function prepare(id) {
+    if (!preparing.has(id)) preparing.set(id, prepareNow(id).finally(() => preparing.delete(id)));
+    return preparing.get(id);
+  }
+
+  async function prepareNow(id) {
     if (files) {
       const r = await files.restore(id);
       if (r === 'restored') emit(id, { kind: 'status', text: 'Your saved files are back.' });
@@ -1173,6 +1191,33 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     }
     await pendingStore.remove(entryKey(pid));
     return entryFinish(step.session);
+  }
+
+  // ---- signing in with a code sent to a work email (server mode, emailcode.mjs) ------------------
+  const MAIL_COOKIE = 'ds_email_entry';
+  const mailCookie = (cid) => cookie(MAIL_COOKIE, cid ? sign({ cid, exp: Date.now() + EMAIL_CODE_MS, scope: 'email-entry' }, config.sessionSecret) : '',
+    { ...cookieBase, maxAge: cid ? EMAIL_CODE_MS / 1000 : 0, path: '/auth' });
+
+  async function mailStart(req, body) {
+    // Server mode is reached only through Caddy: the last X-Forwarded-For entry is the address it saw.
+    const from = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean).at(-1) || req.socket?.remoteAddress || '';
+    const r = await emailCode.start(body.email, from);
+    return r.cid ? [200, { needCode: true }, [mailCookie(r.cid)]] : [r.status, { error: r.error }];
+  }
+
+  async function mailCode(req, body) {
+    const c = verify(parseCookies(req.headers.cookie)[MAIL_COOKIE], config.sessionSecret, { scope: 'email-entry' });
+    const r = emailCode.check(c?.cid, body.code);
+    if (!r.email) return [r.status, { error: r.error, ...(r.restart ? { restart: true } : {}) }, r.restart ? [mailCookie(null)] : []];
+    // Checked again now: access can be paused while the code waits.
+    const decision = await access.decideEmail(r.email, ambivoRules);
+    if (!decision.ok) {
+      log(`sign-in refused (email code): ${r.email}${decision.paused ? ' (paused)' : ''}`);
+      return [403, { error: decision.paused ? 'Your access to Dev Studio is paused.' : 'This email cannot use Dev Studio. Ask your Ambivo contact to add it.', restart: true }, [mailCookie(null)]];
+    }
+    log(`signed in (email code): ${r.email}`);
+    const sid = randomBytes(16).toString('base64url');
+    return [200, { ok: true }, [...sessionCookies({ uid: decision.gid, login: r.email, via: decision.via, gid: decision.gid, gname: decision.gname }, sid), mailCookie(null)]];
   }
 
   // ---- preview ------------------------------------------------------------------------------
@@ -1881,7 +1926,23 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     const ph = findPhase(fresh.phases, phaseId);
     emit(p.id, { kind: 'user', text: `Start phase: ${ph.title}` });
     turn(p.id, openingPrompt(fresh.phases, phaseId, { codex: isCodex(fresh), port: !!fresh.port }));
+    previewForPhase(p.id);
     return [202, phasesOut(projects[p.id])];
+  }
+
+  /**
+   * The assistant looks at its screens through Preview, so a phase starts it. Only for an app that is already
+   * installed: npm install here would run beside the assistant's own. A laptop runs one preview at a time, so
+   * it is left alone there. Never holds up or fails the phase.
+   */
+  async function previewForPhase(id) {
+    if (driver.kind === 'local') return;
+    try {
+      await prepare(id);
+      await driver.sh(id, 'test -d /work/app/node_modules');
+    } catch { return; } // no app yet
+    const r = await startPreview(id).catch((err) => ({ error: err.message }));
+    if (r.error) log(`project ${id}: preview for a phase: ${r.error}`);
   }
 
   async function approvePhase(p, phaseId) {
@@ -2274,6 +2335,12 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
           const [code, out, set = []] = url.pathname === '/auth/ambivo/start' ? await entryStart(body || {}) : await entryCode(req, body || {});
           return json(res, code, out, set.length ? { 'Set-Cookie': set } : {});
         }
+        if (emailCode && req.method === 'POST' && (url.pathname === '/auth/email/start' || url.pathname === '/auth/email/code')) {
+          let body;
+          try { body = await readBody(req, 2000); } catch { return json(res, 400, { error: 'Enter your work email.' }); }
+          const [code, out, set = []] = url.pathname === '/auth/email/start' ? await mailStart(req, body || {}) : await mailCode(req, body || {});
+          return json(res, code, out, set.length ? { 'Set-Cookie': set } : {});
+        }
         if (req.method === 'POST' && url.pathname === '/auth/logout') return await logout(req, res);
         if (req.method === 'GET' && url.pathname === '/auth/preview-check') return await previewCheck(req, res);
       }
@@ -2409,7 +2476,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       if (!user) {
         // /api/me also says which ways in this Dev Studio offers. signIn stays truthy for the page's check.
         const me = req.method === 'GET' && url.pathname === '/api/me'
-          ? { signedIn: false, server: true, trialNotice: !!config.trialNotice, signIn: { github: githubSignIn, ambivo: true } } : { signIn: true };
+          ? { signedIn: false, server: true, trialNotice: !!config.trialNotice, signIn: { github: githubSignIn, ambivo: true, ...(emailCode ? { code: true } : {}) } } : { signIn: true };
         return json(res, 401, { error: 'Sign in to continue.', sessionEnded: true, ...me, ...(apply ? { canApply: true } : {}) });
       }
       if (serverMode && !(await access.stillAllowed(user.signed, config.allowed, ambivoRules))) {

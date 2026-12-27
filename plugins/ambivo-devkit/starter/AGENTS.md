@@ -8,7 +8,7 @@ Without the plugin:
   https://apidocs.ambivo.com/openapi/<spec id> (YAML). Spec ids: https://apidocs.ambivo.com/api/specs
 - Where a step runs `ambivo-check.mjs`, run `npm run ambivo:check`.
 - To look at a screen, run `npm run ambivo:screenshot -- /route` (needs Chrome or Chromium).
-- Specs as of ambivo-api-docs 8c2a7b9.
+- Specs as of ambivo-api-docs 8e08d12.
 
 ---
 
@@ -73,6 +73,8 @@ Find out, in the user's own words:
   database, collections or backend service; every stored thing is a custom object (see that skill).
 - Never ask for data from another company, or for a view across companies. Every screen shows one tenant's data.
 - Who may see and change what. Does a manager approve anything?
+- Calendars, shared files or taking payments: if the client uses any of these, ask which services and
+  follow the `ambivo-connectors` skill. The sandbox does not show what the client has connected.
 - For many clients: does a company usually work at one site or several? (Ask about the shape of the
   work, not a list of sites.)
 
@@ -418,7 +420,8 @@ components, not its own. The code check (`ambivo-check`) refuses the common ways
 - Action rows are `am-button-group`.
 - Filters above a list or report sit in one row (`amCluster`) on a wide screen and wrap on a phone. Never
   stack each filter full width down the page. Show a number and its unit the same way in every column.
-- Wide content (tables) scrolls inside its own container. The page never scrolls sideways.
+- On a phone a list shows one card for each row, with no sideways scrolling (see the list pattern below).
+  Only a true grid, compared across columns, scrolls inside its own container. The page never scrolls sideways.
 - Icons: `<mat-icon>name</mat-icon>` with Material Symbols names.
 - The layout must work on a phone held in one hand. Many users are on the shop floor.
 
@@ -549,7 +552,24 @@ order, and do not invent other arrangements:
 </div>
 ```
 
-with `.table-scroll { overflow-x: auto } table { inline-size: 100%; min-inline-size: 760px } td, th { white-space: nowrap }`.
+with `.table-scroll { overflow-x: auto } table { inline-size: 100% } td, th { white-space: nowrap }`, and on a phone
+each row becomes a card. Give every cell its column's name (`<td mat-cell *matCellDef="let row" data-label="Town" i18n-data-label>`,
+written as `[attr.data-label]` when bound) and add:
+
+```scss
+@media (max-width: 599px) {
+  table, tbody, tr, td { display: block; }
+  tr.mat-mdc-header-row { display: none; }
+  tr.mat-mdc-row { block-size: auto; padding-block: var(--am-space-2, 8px); }
+  td.mat-mdc-cell {
+    display: flex; justify-content: space-between; gap: 16px; min-block-size: 0;
+    white-space: normal; text-align: end; border: 0;
+  }
+  td.mat-mdc-cell::before { content: attr(data-label); opacity: 0.7; text-align: start; }
+  tr.mat-mdc-row { border-block-end: 1px solid var(--mat-sys-outline-variant); }
+}
+```
+
 Search and filters, when the list has them, sit in one `amCluster` row between the tabs and the table.
 
 **Record page:** a back link (`<a matButton routerLink="/projects"><mat-icon>arrow_back</mat-icon>Projects</a>`),
@@ -611,6 +631,12 @@ Never change a `FormControl` from an `effect`.
 npx ng build                                   # must pass with no errors
 npm run ambivo:check   # must report no problems
 ```
+
+### A load that fails must show
+
+Call `inject()` only in a class field or constructor, never inside `switchMap`, `map`, `then` or another
+callback: it throws when the callback runs. Do not turn a failed load into an empty list with
+`catchError(() => of([]))`. Show the error, or the screen looks like there is no data.
 
 ---
 
@@ -791,6 +817,11 @@ per client tenant by that tenant's admin:
 - `install.mjs` was run against the sandbox tenant twice, and the second run changed nothing.
 - install.mjs sends `app_certificate` from `ambivo-certificate.json` on every create and update, and
   the current `app_version` was submitted for Ambivo's review (approval writes the certificate).
+
+### Clearing a date
+
+On an update, send `null` to remove a date the object does not require. A required date is refused with
+`INVALID_DATE_FORMAT`; keep it and change a flag instead. A new record simply leaves the field out.
 
 ---
 
@@ -1030,6 +1061,130 @@ GET /app_job/secret/list?app_key=lab   names and hosts only; a value is never re
 - install.mjs was run against the sandbox twice; the second run changed nothing.
 - Every secret the jobs name is set in the sandbox, and each job ran once with Run now and succeeded.
 - The README says which jobs the app has, what each does, and which secrets the admin must set.
+
+---
+
+## Connected services
+
+People connect their calendar, files and payment accounts **in Ambivo**. The app uses them through the
+Ambivo API as the signed-in person. It never asks for a key, never runs its own Google, Microsoft or
+Stripe sign-in, and never stores a token.
+
+### Ask first
+
+In phase 0, ask which of these the client uses and what the app should do with them. Do not assume.
+The builder's sandbox is a different company from the client's, so what is connected there says nothing
+about the client.
+
+### Whose connection it is
+
+| Service | Belongs to | So |
+|---|---|---|
+| Calendar | each person | "Add to my calendar" works for the person signed in. A manager cannot write to a rep's calendar this way. |
+| Google Drive, OneDrive | each person | each person sees their own files |
+| Email | each person | mail goes from the signed-in person's address |
+| Card payments (Stripe) | the company | a company admin sets it up once |
+| Bank | the company | the app learns only whether one is linked |
+| PayPal.Me | the company | a company admin sets it; customers pay the company |
+
+For something that must reach people while nobody has the app open, use a `reminder` job (the
+`ambivo-app-jobs` skill).
+
+### The service
+
+`src/app/core/connections/connections.service.ts` comes with the starter. In an older app, copy it from
+`${CLAUDE_PLUGIN_ROOT}/starter/src/app/core/connections/`.
+
+One method per service returns `on`, `off`, `reconnect` or `unknown`: `calendar()`, `drive()`, `mailbox()`,
+`cardPayments()`, `paypalMe()`, `bank()`. Call only the ones the app uses. Every screen that uses a
+service handles all four:
+
+| State | Screen |
+|---|---|
+| `on` | show the button |
+| `off` | one line saying what to connect, with a link to the page; no button |
+| `reconnect` | one line asking them to connect again, with the same link |
+| `unknown` | show the button; if the action fails, show the API's message |
+
+### Link to the page where it is connected
+
+The app never connects anything itself. Every `off` and `reconnect` message carries a link from
+`CONNECT_PAGES`, opened in a new tab so the person keeps their work:
+
+```html
+@if (calendar() === 'off') {
+  <p class="notice">
+    <span i18n>Connect your calendar in Ambivo to add this.</span>
+    <a [href]="pages.calendar" target="_blank" rel="noopener" i18n>Open connections</a>
+  </p>
+}
+```
+
+with `protected pages = CONNECT_PAGES;` in the class. Card payments are connected by a company admin,
+so say "Ask your admin" for everyone else and still give the link. Books bank accounts connect at
+`CONNECT_PAGES.bank`. PayPal.Me has no page to link to: say "Ask your admin to add PayPal.Me."
+
+Words for the screen (keep them short, and mark them `i18n`):
+
+- "Connect your calendar in Ambivo to add this."
+- "Connect Google Drive or OneDrive in Ambivo to pick a file."
+- "Connect your email in Ambivo to send this."
+- "Connect your company's bank in Ambivo Books."
+- "Your company cannot take card payments yet. Ask your admin."
+- "Connect your files again in Ambivo."
+
+```ts
+private connections = inject(ConnectionsService);
+protected calendar = toSignal(this.connections.calendar(), { initialValue: 'unknown' as ConnectionState });
+protected busy = signal(false);
+
+protected addToCalendar(followUp: FollowUp): void {
+  const start = new Date(`${followUp.due}T09:00:00`);
+  this.connections
+    .addEvent({ title: followUp.note, start, end: new Date(start.getTime() + 30 * 60_000) })
+    .pipe(indicate(this.busy), takeUntilDestroyed(this.destroyRef))
+    .subscribe({ next: () => this.added.set(true), error: (e) => this.error.set(errorText(e)) });
+}
+```
+
+### Payments
+
+- `amount` is in minor units: 2500 is 25.00.
+- Make a new `requestId` for each attempt (`crypto.randomUUID()`), and reuse it when retrying that attempt.
+- A link is a request for money. It is not paid until Ambivo says so: never mark a record paid because
+  a link was made.
+- **Never call `user/payment/link` or `user/payment/checkout` to test.** They act on a real Stripe
+  account. Build the screen, and ask the partner to try it.
+
+### Files
+
+`GET gdrive/files` and `GET mdrive/files` list the person's files, and `gdrive/download` and
+`mdrive/download` fetch one. The connected account's email is a required parameter. Read the
+`third-party-integrations` spec before writing the call. Ambivo has no ready file picker for apps.
+
+### Email
+
+`sendEmail({ to, subject, text })` sends from the signed-in person's own connected mailbox. It sends
+only when the person presses a button that says who gets it. **Never send one to test.** Reading mail
+(`email/message/search_messages`) has no tested pattern here: read the `crm` spec first and say it is new
+ground.
+
+### Bank
+
+`bank()` says whether the company has a bank linked. It gives no bank names or balances. Link to
+`CONNECT_PAGES.bank`. Books' accounting data is on a separate address the starter does not call.
+
+### Declare what the app uses
+
+Add the services to `src/install/app-objects.json`, using only these names:
+
+```json
+"services": ["calendar", "drive", "mailbox", "card_payments", "paypal_me", "bank"]
+```
+
+List only what the app uses. A company admin sees the list and approves it when installing, and Ambivo's
+review fails an app that uses a service it did not list. A later version that adds one asks the admin
+again. An app that uses none has no `services` line.
 
 ---
 
@@ -1513,6 +1668,9 @@ Free text may come before and after it, but the file has exactly ONE table with 
 Dev Studio reads this file after every message and shows the plan. A malformed table is shown to the
 partner as an error; fix it at once.
 
+In phase 0, when the client mentions calendars, shared files or taking payments, ask which services they
+use and follow the `ambivo-connectors` skill.
+
 ### Starting a phase
 
 A phase starts in a new conversation with a message like "You are starting phase ...". Then:
@@ -1523,8 +1681,8 @@ A phase starts in a new conversation with a message like "You are starting phase
 3. Follow the other skills as usual.
 4. Run `npx ng build` and the Ambivo check. Both must pass.
 5. Look at every screen this phase built or changed, at desktop and phone width. With the app running
-   (start `npm start` in the background if nothing answers on port 4200), take the screenshots into the
-   phase's folder and read each PNG:
+   (start `npm start` in the background if nothing answers on port 4200, unless your instructions say not
+   to), take the screenshots into the phase's folder and read each PNG:
 
    ```
    npm run ambivo:screenshot -- /samples --phase <id>
@@ -1533,6 +1691,11 @@ A phase starts in a new conversation with a message like "You are starting phase
 
    Fix what looks wrong (layout, the Ambivo look, empty and error states), build again, and take the
    screenshots again. The partner sees them next to the phase in Dev Studio before approving it.
+
+   A passing build says nothing about what shows on screen. Check that names and numbers appear where the
+   data has them: an empty column or "Unknown" usually means a load failed. Try each action that changes
+   data (save, mark done, reopen) against the sandbox. If you could not look at a screen or try an
+   action, say which in the first lines of your reply.
 6. Write the handoff note, then stop.
 
 ### The data model is the single source of truth

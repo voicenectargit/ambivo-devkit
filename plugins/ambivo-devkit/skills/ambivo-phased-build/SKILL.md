@@ -152,6 +152,9 @@ Free text may come before and after it, but the file has exactly ONE table with 
 Dev Studio reads this file after every message and shows the plan. A malformed table is shown to the
 partner as an error; fix it at once.
 
+In phase 0, when the client mentions calendars, shared files or taking payments, ask which services they
+use and follow the `ambivo-connectors` skill.
+
 ## Starting a phase
 
 A phase starts in a new conversation with a message like "You are starting phase ...". Then:
@@ -162,8 +165,8 @@ A phase starts in a new conversation with a message like "You are starting phase
 3. Follow the other skills as usual.
 4. Run `npx ng build` and the Ambivo check. Both must pass.
 5. Look at every screen this phase built or changed, at desktop and phone width. With the app running
-   (start `npm start` in the background if nothing answers on port 4200), take the screenshots into the
-   phase's folder and read each PNG:
+   (start `npm start` in the background if nothing answers on port 4200, unless your instructions say not
+   to), take the screenshots into the phase's folder and read each PNG:
 
    ```
    node ${CLAUDE_PLUGIN_ROOT}/scripts/ambivo-screenshot.mjs /samples --phase <id>
@@ -172,6 +175,11 @@ A phase starts in a new conversation with a message like "You are starting phase
 
    Fix what looks wrong (layout, the Ambivo look, empty and error states), build again, and take the
    screenshots again. The partner sees them next to the phase in Dev Studio before approving it.
+
+   A passing build says nothing about what shows on screen. Check that names and numbers appear where the
+   data has them: an empty column or "Unknown" usually means a load failed. Try each action that changes
+   data (save, mark done, reopen) against the sandbox. If you could not look at a screen or try an
+   action, say which in the first lines of your reply.
 6. Write the handoff note, then stop.
 
 ## The data model is the single source of truth

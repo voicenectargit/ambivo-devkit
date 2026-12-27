@@ -1,6 +1,6 @@
 {
-  "docs_commit": "d0a1e27",
-  "built_at": "2026-11-21",
+  "docs_commit": "8e08d12",
+  "built_at": "2026-12-26",
   "specs": [
     {
       "id": "esign",
@@ -15,6 +15,12 @@
       "operations": 113
     },
     {
+      "id": "app-configuration",
+      "title": "App Configuration",
+      "file": "ambivo-app-configuration.openapi.yaml",
+      "operations": 2
+    },
+    {
       "id": "inventory",
       "title": "Inventory",
       "file": "ambivo-inventory.openapi.yaml",
@@ -24,13 +30,13 @@
       "id": "books",
       "title": "Books & Accounting",
       "file": "ambivo-books.openapi.yaml",
-      "operations": 287
+      "operations": 302
     },
     {
       "id": "crm",
       "title": "CRM",
       "file": "ambivo-crm.openapi.yaml",
-      "operations": 326
+      "operations": 360
     },
     {
       "id": "unified-model",
@@ -42,7 +48,7 @@
       "id": "autonomous-agents",
       "title": "Autonomous Agents",
       "file": "ambivo-autonomous-agents.openapi.yaml",
-      "operations": 76
+      "operations": 84
     },
     {
       "id": "third-party-integrations",
@@ -54,13 +60,13 @@
       "id": "automations",
       "title": "Automations",
       "file": "ambivo-automations.openapi.yaml",
-      "operations": 16
+      "operations": 12
     },
     {
       "id": "workflows",
       "title": "Workflows",
       "file": "ambivo-workflows.openapi.yaml",
-      "operations": 69
+      "operations": 77
     },
     {
       "id": "custom-domains",
@@ -72,7 +78,7 @@
       "id": "custom-objects",
       "title": "Custom Objects",
       "file": "ambivo-custom-objects.openapi.yaml",
-      "operations": 69
+      "operations": 81
     },
     {
       "id": "testing-data",
@@ -91,6 +97,12 @@
       "title": "Agents Core Infrastructure",
       "file": "ambivo-agents-core.openapi.yaml",
       "operations": 24
+    },
+    {
+      "id": "mcp",
+      "title": "MCP Server (AI assistants)",
+      "file": "ambivo-mcp.openapi.yaml",
+      "operations": 17
     },
     {
       "id": "security-qa",
@@ -132,7 +144,7 @@
       "id": "apps-platform",
       "title": "Apps: Review, Certificates & Marketplace",
       "file": "ambivo-apps-platform.openapi.yaml",
-      "operations": 75
+      "operations": 77
     }
   ]
 }

@@ -280,6 +280,47 @@ function eachMatch(list, re, fn) {
   check('routes', 'Calls only documented, current Ambivo routes', unknown || retired ? 'warn' : 'pass', `${seen} route(s) found`);
 }
 
+// ---- connected services: what the code uses is what the admin is asked to approve -------------------
+{
+  const SERVICE_FILE = 'src/app/core/connections/connections.service.ts';
+  // [name, calls on ConnectionsService, routes called directly]
+  const SERVICES = [
+    ['calendar', /\.(?:calendar|addEvent)\s*\(/, /user\/(?:create_calendar_event|calendar\/)/],
+    ['drive', /\.drive\s*\(/, /\b[gm]drive\//],
+    ['mailbox', /\.(?:mailbox|sendEmail)\s*\(/, /email\/(?:message|folder)\//],
+    ['card_payments', /\.(?:cardPayments|paymentLink)\s*\(/, /user\/payment\/(?:link|checkout)/],
+    ['paypal_me', /\.paypalMe\s*\(/, null],
+    ['bank', /\.bank\s*\(/, /stripe\/financial-connections\//],
+  ];
+  let declared = [];
+  try {
+    const list = JSON.parse(readFileSync(join(root, 'src', 'install', 'app-objects.json'), 'utf8')).services;
+    if (Array.isArray(list)) declared = list.map(String);
+  } catch { /* no declaration file: nothing is declared */ }
+  const used = new Map();
+  for (const f of code.filter((x) => x.path.startsWith('src/') && x.path !== SERVICE_FILE && !x.path.endsWith('.spec.ts'))) {
+    const usesService = /\bConnectionsService\b/.test(f.text);
+    for (const [name, call, route] of SERVICES) {
+      const m = (usesService && call.exec(f.text)) || route?.exec(f.text);
+      if (m && !used.has(name)) used.set(name, { file: f.path, line: lineOf(f, m.index) });
+    }
+  }
+  const missing = [...used.keys()].filter((n) => !declared.includes(n));
+  const extra = declared.filter((n) => !used.has(n));
+  for (const n of missing) {
+    find('high', 'services', `The app uses ${n} but does not list it in src/install/app-objects.json`, used.get(n).file, used.get(n).line);
+  }
+  // A changed copy could reach a service under another name, so a reviewer reads it.
+  if (code.some((f) => f.path === SERVICE_FILE)) {
+    find('medium', 'services', "The connected services file differs from Ambivo's copy", SERVICE_FILE);
+  }
+  if (used.size || declared.length) {
+    check('services', 'Lists every connected service it uses', missing.length ? 'fail' : extra.length ? 'warn' : 'pass',
+      [missing.length && `not listed: ${missing.join(', ')}`, extra.length && `listed and not used: ${extra.join(', ')}`]
+        .filter(Boolean).join('; '));
+  }
+}
+
 // ---- patterns that hide or run code ----------------------------------------------------------------
 {
   const PATTERNS = [
