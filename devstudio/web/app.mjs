@@ -227,7 +227,7 @@ function json(res, code, body, headers = {}) {
 function page(res, code, title, html, headers = {}) {
   res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title>
-<body style="font:16px/1.5 system-ui,sans-serif;margin:32px 16px;max-width:720px">${html}</body>`);
+<body style="font:16px/1.5 system-ui,sans-serif;margin:32px auto;padding:0 16px;max-width:720px;color:#0f172a;background:#f8fafc"><style>a{color:#0f172a}</style>${html}</body>`);
 }
 
 async function readBody(req, max = 100000) {

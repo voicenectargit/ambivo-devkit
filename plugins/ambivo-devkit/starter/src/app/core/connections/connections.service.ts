@@ -48,8 +48,28 @@ export interface PaymentLinkRequest {
   currency?: string;
   description?: string;
   accountId?: string;
+  /**
+   * The open Ambivo invoice this pays. The amount must equal what is left on it, in the same currency.
+   * Without it the app cannot tell whether the link was paid.
+   */
+  invoiceId?: string;
   /** A new id for each attempt, so a retry returns the same link. */
   requestId: string;
+}
+
+export interface InvoicePayment {
+  /** `closed`: draft, cancelled or another stage. Waiting for payment will not change it. */
+  state: 'paid' | 'open' | 'closed';
+  /** What is left to pay, in whole units: 25 is 25.00. */
+  balance: number;
+}
+
+interface InvoiceRow {
+  invoice_id?: string;
+  id?: string;
+  _id?: string;
+  stage?: string;
+  balance?: number;
 }
 
 interface Linked {
@@ -175,10 +195,44 @@ export class ConnectionsService {
           ...(request.currency ? { currency: request.currency } : {}),
           ...(request.description ? { description: request.description } : {}),
           ...(request.accountId ? { entity_type: 'account', entity_id: request.accountId } : {}),
+          // Without an invoice, say so. Ambivo would otherwise attach the account's open invoice.
+          ...(request.invoiceId ? { invoice_id: request.invoiceId } : { no_invoice: true }),
           request_id: request.requestId,
           deliver: 'none',
         },
       })
-      .pipe(map((r) => r.url));
+      .pipe(
+        switchMap((r) =>
+          r.url ? of(r.url) : throwError(() => new Error('The link is not ready yet. Try again in a moment.')),
+        ),
+      );
+  }
+
+  /**
+   * What Ambivo has recorded for an invoice. It reads with the signed-in person's own access.
+   * A refunded card payment leaves the invoice `paid`.
+   */
+  invoicePayment(invoiceId: string): Observable<InvoicePayment> {
+    // Without an id Ambivo answers with a list of invoices, and the first one is someone else's bill.
+    if (!invoiceId) return throwError(() => new Error('Invoice not found.'));
+    return this.api
+      .get<{ data?: { invoices?: InvoiceRow[] } }>({
+        endpoint: 'user/invoice/manage',
+        params: { action: 'get', invoice_id: invoiceId, fields: 'invoice_id,stage,balance' },
+      })
+      .pipe(
+        catchError((e) =>
+          throwError(() => (e?.code === 'HTTP_403' ? new Error('You cannot view this invoice. Ask your admin.') : e)),
+        ),
+        switchMap((r) => {
+          const invoice = r.data?.invoices?.[0];
+          if (!invoice || (invoice.invoice_id ?? invoice.id ?? invoice._id) !== invoiceId) {
+            return throwError(() => new Error('Invoice not found.'));
+          }
+          const state: InvoicePayment['state'] =
+            invoice.stage === 'paid' ? 'paid' : invoice.stage === 'open' ? 'open' : 'closed';
+          return of({ state, balance: Number(invoice.balance ?? 0) });
+        }),
+      );
   }
 }

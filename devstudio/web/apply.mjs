@@ -99,13 +99,13 @@ export const COUNTRIES = (() => {
 })();
 const COUNTRY = new Map(COUNTRIES);
 
-const STYLE = `body{font:16px/1.5 system-ui,sans-serif;margin:32px 16px;max-width:640px;color:#1d1b20}
-label{display:block;font-weight:600;margin:16px 0 4px}.hint{color:#555;font-size:14px;margin:2px 0 6px}
-input,select,textarea{box-sizing:border-box;width:100%;font:inherit;padding:10px;border:1px solid #aaa;border-radius:8px}
-textarea{min-height:120px}button{margin-top:20px;font:inherit;font-weight:600;padding:10px 22px;border:0;border-radius:20px;background:#6750a4;color:#fff;cursor:pointer}
-button.link{background:none;color:#6750a4;padding:0;margin-top:8px;text-decoration:underline;font-weight:400}
-.error{color:#b3261e;font-weight:600}.box{background:#f3edf7;border-radius:12px;padding:12px 16px;margin:16px 0}
-fieldset{border:0;padding:0;margin:0}fieldset label{display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0}fieldset input{width:auto}`;
+const STYLE = `body{font:16px/1.5 system-ui,sans-serif;margin:32px auto;padding:0 16px;max-width:640px;color:#0f172a;background:#f8fafc}
+label{display:block;font-weight:600;margin:16px 0 4px}.hint{color:#5b6779;font-size:14px;margin:2px 0 6px}
+input,select,textarea{box-sizing:border-box;width:100%;font:inherit;padding:10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff}
+textarea{min-height:120px}button{margin-top:20px;font:inherit;font-weight:600;min-height:44px;padding:10px 22px;border:0;border-radius:6px;background:#171717;color:#fff;cursor:pointer}
+button.link{background:none;color:#0f172a;padding:0;margin-top:8px;text-decoration:underline;font-weight:400}a{color:#0f172a}
+.error{color:#b91c1c;font-weight:600}.box{background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:12px 16px;margin:16px 0}
+fieldset{border:0;padding:0;margin:0}fieldset label{display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0}fieldset input{width:auto;accent-color:#171717}`;
 
 // The pages have no script and one inline style. Nothing may frame them, and forms post only to Dev Studio.
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";

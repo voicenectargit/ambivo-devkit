@@ -92,6 +92,18 @@ protected addToCalendar(followUp: FollowUp): void {
 - Make a new `requestId` for each attempt (`crypto.randomUUID()`), and reuse it when retrying that attempt.
 - A link is a request for money. It is not paid until Ambivo says so: never mark a record paid because
   a link was made.
+- A link with no invoice cannot be checked. The app cannot tell whether it was paid.
+- To check a payment, make one Ambivo invoice for it first. It needs `stage: 'open'`, a `contact_id` or
+  `account_id`, a total above 0 and the same currency as the link. A draft invoice is refused. Invoice
+  amounts are whole units (25.0) and link amounts are minor units (2500). The link amount must equal the
+  invoice balance. An open invoice goes into the company's books, so tell the user before adding this.
+- Then `paymentLink({ ..., invoiceId })`, and `invoicePayment(invoiceId)` gives `state` (`paid`, `open` or
+  `closed`) and `balance`. Check when the screen opens and from a "Check payment" button. A refund does
+  not change `paid`.
+- Make a new `requestId` whenever the amount, currency or invoice changes. An old one returns the old link.
+- Companies that invoice through Stripe or QuickBooks: this flow is untested for them. Say so.
+- Only some roles may make a link. Admins can, and so can roles that may create payments. Show the refusal
+  Ambivo returns.
 - **Never call `user/payment/link` or `user/payment/checkout` to test.** They act on a real Stripe
   account. Build the screen, and ask the partner to try it.
 

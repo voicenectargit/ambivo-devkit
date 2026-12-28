@@ -5,33 +5,37 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Ambivo Dev Studio</title>
-<link rel="preconnect" href="https://fonts.gstatic.com" />
-<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
 <style>
-  :root { --primary: #6750a4; --on-primary: #fff; --surface: #fef7ff; --surface-2: #f3edf7; --line: #cac4d0; --text: #1d1b20; --muted: #49454f; --error: #b3261e; --core: #1e6b52; --core-bg: #e3f2ec; --custom-bg: #f3edf7; }
+  :root { --hover: #f1f5f9; --line-strong: #cbd5e1; --radius: 6px; --primary: #171717; --on-primary: #fff; --surface: #fff; --surface-2: #f8fafc; --line: #e2e8f0; --text: #0f172a; --muted: #5b6779; --error: #b91c1c; --core: #15803d; --core-bg: #f0fdf4; --custom-bg: #f1f5f9; }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.5 Roboto, sans-serif; color: var(--text); background: var(--surface-2); height: 100vh; display: flex; }
-  aside { width: 300px; background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
-  aside h1 { font-size: 18px; margin: 0; padding: 16px; }
-  aside ul { list-style: none; margin: 0; padding: 0 8px; overflow: auto; flex: 1; }
-  aside li { padding: 10px 12px; border-radius: 12px; cursor: pointer; }
-  aside li.active, aside li:hover { background: var(--surface-2); }
-  aside li small { display: block; color: var(--muted); }
-  main { flex: 1; display: flex; flex-direction: column; min-width: 0; height: 100vh; container-type: inline-size; }
-  header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
-  header h2 { margin: 0; font-size: 16px; }
+  body { margin: 0; font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--text); background: var(--surface-2); height: 100vh; height: 100dvh; display: flex; }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  a { color: var(--text); }
+  input[type="radio"], input[type="checkbox"] { accent-color: var(--primary); }
+  input::file-selector-button { font: inherit; font-weight: 500; margin-right: 12px; padding: 5px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface-2); color: var(--text); cursor: pointer; }
+  aside { width: 280px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  aside h1 { font-size: 17px; font-weight: 700; margin: 0; padding: 18px 16px 14px; }
+  #list { list-style: none; margin: 0; padding: 0 8px; overflow: auto; flex: 1; }
+  #list li { padding: 8px 12px; border-radius: var(--radius); cursor: pointer; font-weight: 500; }
+  #list li:hover { background: var(--surface-2); }
+  #list li.active { background: var(--hover); box-shadow: inset 3px 0 0 var(--primary); }
+  #list li small { display: block; color: var(--muted); font-weight: 400; font-size: 12px; }
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: auto; height: 100vh; container-type: inline-size; }
+  header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
+  header h2 { margin: 0; font-size: 18px; }
   .ws-title { flex: 1; min-width: 180px; display: flex; flex-direction: column; }
   .ws-title small { color: var(--muted); font-size: 12px; }
-  .ws-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-  .ws-actions > button, .ws-actions > a.text { padding: 8px 14px; }
-  .ws-actions > button.text, .ws-actions > a.text, .menu > button { border: 1px solid var(--line); background: #fff; color: var(--text); }
+  .ws-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .ws-actions > button, .ws-actions > a.text { padding: 7px 14px; }
+  .menu > button { border: 1px solid var(--line-strong); background: #fff; color: var(--text); }
+  .menu > button:hover:not(:disabled) { background: var(--surface-2); }
   .menu { position: relative; }
-  .menu > button { padding: 8px 14px; }
+  .menu > button { padding: 7px 14px; }
   .menu > button::after { content: ""; display: inline-block; margin-left: 8px; vertical-align: 2px; border: 4px solid transparent; border-top-color: currentColor; border-bottom: 0; }
   .menu-list { position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; min-width: 200px; padding: 6px; display: flex; flex-direction: column;
-    background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 20px rgba(29,27,32,.14); }
-  .menu-list button { text-align: left; border-radius: 8px; padding: 8px 12px; color: var(--text); background: none; }
-  .menu-list button:hover, .menu-list button:focus-visible { background: var(--surface-2); }
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(15,23,42,.12); }
+  .menu-list button { text-align: left; border: 0; min-height: 36px; border-radius: 4px; padding: 6px 12px; color: var(--text); background: none; font-weight: 400; }
+  .menu-list button:hover:not(:disabled), .menu-list button:focus-visible { background: var(--hover); }
   .menu-list button.danger-text { color: var(--error); }
   .menu-list hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 100%; }
   /* The open app: the conversation, and the phase plan beside it on a wide screen. */
@@ -39,16 +43,16 @@
   .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   /* min-height: 0 lets the conversation scroll inside the column; without it the reply box is pushed off screen. */
   #log { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
-  .msg { max-width: 820px; padding: 10px 14px; border-radius: 14px; white-space: pre-wrap; word-break: break-word; }
-  .user { align-self: flex-end; background: var(--primary); color: var(--on-primary); border-bottom-right-radius: 4px; }
-  .assistant { background: #fff; border: 1px solid var(--line); border-bottom-left-radius: 4px; box-shadow: 0 1px 2px rgba(29,27,32,.06); }
+  .msg { max-width: 820px; padding: 10px 14px; border-radius: var(--radius); white-space: pre-wrap; word-break: break-word; }
+  .user { align-self: flex-end; background: var(--primary); color: var(--on-primary); }
+  .assistant { background: #fff; border: 1px solid var(--line); }
   .assistant code { font: 12px ui-monospace, monospace; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
-  .importBox { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--line, rgba(0,0,0,.12)); border-radius: 8px; background: var(--surface-2); }
+  .importBox { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
   .importBox ul { margin: 0 0 4px; padding-left: 20px; }
   .importBox code { font: 12px ui-monospace, monospace; word-break: break-all; }
-  .assistant .rec { color: var(--primary); }
+  .assistant .rec { font-weight: 600; }
   .tip { color: var(--muted); font-size: 13px; line-height: 1.4; margin: 6px 0 0; }
-  .tip a { color: var(--primary); }
+  .tip a { color: var(--text); }
   .tool { color: var(--muted); font: 12px/1.4 ui-monospace, monospace; padding: 2px 14px; }
   .status, .note { color: var(--muted); font-style: italic; padding: 2px 14px; }
   .share-link { display: flex; gap: 8px; align-items: center; }
@@ -59,30 +63,33 @@
   dialog.am pre { white-space: pre-wrap; max-height: 40vh; overflow: auto; font: 12px ui-monospace, monospace; background: var(--surface-2); padding: 8px; border-radius: 6px; }
   .error { color: var(--error); padding: 2px 14px; }
   /* The reply box: one rounded box with Send inside it. */
-  form.reply { flex-shrink: 0; display: flex; align-items: flex-end; gap: 8px; margin: 0 16px 16px; padding: 6px 6px 6px 4px; background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 1px 3px rgba(29,27,32,.08); }
-  form.reply:focus-within { border-color: var(--primary); }
-  textarea, input { font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; width: 100%; background: #fff; }
+  form.reply { flex-shrink: 0; display: flex; align-items: flex-end; gap: 8px; margin: 0 16px 16px; padding: 6px 6px 6px 4px; background: #fff; border: 1px solid var(--line-strong); border-radius: var(--radius); }
+  form.reply:focus-within { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+  textarea, input { font: inherit; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); width: 100%; background: #fff; }
   textarea { resize: vertical; min-height: 44px; max-height: 30vh; }
-  form.reply textarea { border: 0; outline: none; resize: none; }
+  form.reply textarea, form.reply textarea:focus-visible { border: 0; outline: none; resize: none; }
   form.reply button { flex-shrink: 0; }
   .chips { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 10px; }
   [hidden] { display: none !important; }
   .msg.user.queued { opacity: .6; }
   .msg.user.queued::after { content: ' (waiting)'; font-size: 12px; }
   .chips[hidden] { display: none; }
-  .chips button { background: var(--surface); color: var(--primary); border: 1px solid var(--primary); padding: 8px 16px; }
-  button { font: inherit; font-weight: 500; border: 0; border-radius: 20px; padding: 10px 18px; cursor: pointer; background: var(--primary); color: var(--on-primary); }
-  button.text { background: none; color: var(--primary); }
-  a.text { font-weight: 500; padding: 10px 18px; color: var(--primary); text-decoration: none; border-radius: 20px; }
+  .chips button { background: #fff; color: var(--text); border: 1px solid var(--line-strong); padding: 7px 14px; }
+  .chips button:hover:not(:disabled) { background: var(--hover); }
+  button { font: inherit; font-weight: 500; min-height: 40px; border: 1px solid transparent; border-radius: var(--radius); padding: 7px 18px; cursor: pointer; background: var(--primary); color: var(--on-primary); }
+  button:hover:not(:disabled) { background: #333; }
+  button.text, a.text { background: #fff; border: 1px solid var(--line-strong); color: var(--text); }
+  button.text:hover:not(:disabled), a.text:hover { background: var(--surface-2); }
+  a.text { display: inline-flex; align-items: center; min-height: 40px; font-weight: 500; padding: 7px 18px; text-decoration: none; border-radius: var(--radius); }
   button:disabled { opacity: .5; cursor: default; }
-  .new { padding: 16px; display: flex; flex-direction: column; gap: 10px; max-width: 640px; }
+  .new { margin: 24px auto; width: calc(100% - 48px); padding: 24px; display: flex; flex-direction: column; flex-shrink: 0; gap: 14px; max-width: 680px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
   .new label { display: flex; flex-direction: column; gap: 4px; font-weight: 500; }
   .new small { font-weight: 400; color: var(--muted); }
   .new [hidden] { display: none; }
-  .signin { padding: 10px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
-  .signin code { display: block; margin-top: 6px; padding: 8px; background: var(--surface-2); border-radius: 6px; font: 12px ui-monospace, monospace; word-break: break-all; user-select: all; }
-  dialog.am { border: 0; border-radius: 16px; padding: 24px; width: min(480px, calc(100vw - 32px));
-    background: var(--surface); color: var(--text); box-shadow: 0 11px 32px rgba(60,64,67,.15), 0 10px 20px rgba(0,0,0,.12); }
+  .signin { padding: 10px 14px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); }
+  .signin code { display: block; margin-top: 6px; padding: 8px; background: var(--surface-2); border-radius: 4px; font: 12px ui-monospace, monospace; word-break: break-all; user-select: all; }
+  dialog.am { border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; width: min(480px, calc(100vw - 32px));
+    background: var(--surface); color: var(--text); box-shadow: 0 20px 48px rgba(15,23,42,.22); }
   dialog.am.wide { width: min(1200px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
   .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; max-height: 65vh; overflow: auto; }
   .shots figure { margin: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; }
@@ -109,8 +116,8 @@
   .dm-obj td, .dm-obj th { text-align: left; padding: 3px 12px 3px 0; border-bottom: 1px solid var(--surface-2); }
   .dm-obj th { color: var(--muted); font-weight: 500; }
   .dm-doc { white-space: pre-wrap; max-height: 60vh; overflow: auto; font: 12px/1.5 ui-monospace, monospace; background: var(--surface-2); padding: 12px; border-radius: 8px; }
-  dialog.am::backdrop { background: rgba(29,27,32,.4); }
-  dialog.am h3 { margin: 0 0 8px; font-size: 18px; font-weight: 500; }
+  dialog.am::backdrop { background: rgba(0,0,0,.5); }
+  dialog.am h3 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
   dialog.am p { margin: 0 0 16px; color: var(--muted); }
   dialog.am .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
   dialog.am .err { color: var(--error); margin-top: 8px; min-height: 1em; }
@@ -118,19 +125,25 @@
   .amb { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-top: 6px; }
   .amb span { word-break: break-all; }
   button.danger { background: var(--error); }
-  .banner { margin: 16px; padding: 10px 14px; border-radius: 10px; background: #fff3cd; }
-  .setup { margin: 0 16px 12px; padding: 10px 12px; border-radius: 10px; background: #fff3cd; color: #5c4400; font-size: 13px; }
+  button.danger:hover:not(:disabled) { background: #991b1b; }
+  .banner { margin: 16px; padding: 10px 14px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }
+  .setup { margin: 0 16px 12px; padding: 10px 12px; border-radius: var(--radius); background: #fffbeb; color: #92400e; font-size: 13px; }
   .setup.ok { background: transparent; color: var(--muted); padding: 0 0 0 0; }
   .setup ul { margin: 6px 0; padding-left: 18px; }
   .setup li { margin: 4px 0; }
   .setup li > div { margin-top: 2px; }
   .setup code { display: block; margin-top: 4px; padding: 4px 6px; border-radius: 6px; background: rgba(0,0,0,.06); word-break: break-all; font-size: 12px; }
-  .trial { margin: 0 16px 12px; padding: 10px 12px; border-radius: 10px; background: #fff3cd; color: #5c4400; }
+  .trial { margin: 0 16px 12px; padding: 10px 12px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }
+  .trial a { color: inherit; }
   .me { padding: 12px 16px; border-top: 1px solid var(--line); color: var(--muted); display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
-  .me button, .me a.text { padding: 6px 0; }
-  select { font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; width: 100%; background: #fff; }
+  .me button.text, .me a.text { min-height: 0; padding: 5px 0; border: 0; background: none; text-align: left; font-weight: 400; color: var(--muted); }
+  .me button.text:hover:not(:disabled), .me a.text:hover { background: none; color: var(--text); text-decoration: underline; }
+  select { font: inherit; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); width: 100%; background: #fff; }
   .empty { margin: auto; color: var(--muted); text-align: center; max-width: 360px; }
-  .entry label { display: block; text-align: left; margin: 8px 0; }
+  .empty:has(h2) { width: calc(100% - 32px); max-width: 400px; padding: 28px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .empty h2 { margin: 0 0 4px; color: var(--text); }
+  .empty form button, .empty > p > button { width: 100%; }
+  .entry label { display: block; text-align: left; margin: 12px 0; color: var(--text); font-weight: 500; }
   .entry input { display: block; width: 100%; box-sizing: border-box; }
   .entry .err { color: var(--error); }
   /* Phases: the plan of a large app. A panel beside the conversation; above it on a narrow screen. */
@@ -147,7 +160,7 @@
   #phases .ph-bar i { display: block; height: 100%; background: var(--core); border-radius: 3px; }
   #phases .ph-line { display: block; }
   #phases ol { margin: 8px 0 4px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
-  #phases li { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; background: #fff; border: 1px solid var(--line); }
+  #phases li { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--radius); background: #fff; border: 1px solid var(--line); }
   #phases li.active { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
   #phases li.approved { background: transparent; }
   #phases .pc-head { display: flex; align-items: flex-start; gap: 10px; }
@@ -160,14 +173,14 @@
   #phases .pc-goal { margin: 0 0 0 34px; }
   #phases .pc-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-left: 34px; }
   #phases .pc-cost { margin-right: auto; }
-  #phases li button { padding: 6px 12px; }
+  #phases li button { min-height: 34px; padding: 4px 12px; }
   #phases .perr { color: var(--error); margin: 4px 0; }
   #phases .files { color: var(--muted); margin: 4px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
   @container (max-width: 900px) {
     .ws-body { flex-direction: column; }
     #phases { order: -1; width: auto; max-height: 40vh; border-left: 0; border-bottom: 1px solid var(--line); }
   }
-  .pst { flex-shrink: 0; font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #fff; border: 1px solid var(--line); white-space: nowrap; }
+  .pst { flex-shrink: 0; font-size: 12px; padding: 2px 8px; border-radius: 4px; background: #fff; border: 1px solid var(--line); white-space: nowrap; }
   .pst.working { border-color: var(--primary); color: var(--primary); }
   .pst.waiting { border-color: var(--primary); background: var(--primary); color: var(--on-primary); font-weight: 500; }
   .pst.approved { background: var(--core-bg); border-color: transparent; color: var(--core); }
@@ -179,12 +192,12 @@
   .jobs table { border-collapse: collapse; width: 100%; font-size: 13px; }
   .jobs th, .jobs td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   .jobs th { color: var(--muted); font-weight: 500; }
-  .jobs td button { padding: 4px 10px; }
+  .jobs td button { min-height: 32px; padding: 3px 10px; }
   .jobs .ok { color: var(--core); } .jobs .bad { color: var(--error); }
   .jobs .secret-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
   .jobs .secret-row input { flex: 1 1 200px; width: auto; }
   .jobs .secret-row span { flex: 1 1 240px; }
-  .jobs .problems { background: #fff3cd; color: #5c4400; border-radius: 10px; padding: 8px 12px; margin: 8px 0; font-size: 13px; }
+  .jobs .problems { background: #fffbeb; color: #92400e; border-radius: var(--radius); padding: 8px 12px; margin: 8px 0; font-size: 13px; }
   .jobs .problems ul { margin: 4px 0; padding-left: 18px; }
   .jobform { max-height: 62vh; overflow: auto; padding-right: 8px; border-bottom: 1px solid var(--line); }
   /* Three equal columns. A field is its name, its box, then its hint, so boxes in a row line up. */
@@ -195,15 +208,15 @@
     .jobform .grid { grid-template-columns: minmax(0, 1fr); } }
   dialog.am .jobform label.field { margin: 0 0 16px; gap: 6px; }
   .jobform label.field input, .jobform label.field select { box-sizing: border-box; width: 100%; height: 44px; margin: 0; }
-  .jobform fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px 0; margin: 0 0 16px; min-width: 0; }
+  .jobform fieldset { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 16px 0; margin: 0 0 16px; min-width: 0; }
   .jobform legend { font-weight: 500; padding: 0 6px; }
   .jobform .field-title { font-weight: 500; margin-bottom: 8px; }
   .jobform .rows { margin-bottom: 16px; }
   .jobform .rows > div > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
   .jobform .rows input, .jobform .rows select { box-sizing: border-box; width: auto; height: 38px; flex: 1 1 140px; margin: 0; padding: 6px 10px; }
-  .jobform .rows button { padding: 4px 10px; }
+  .jobform .rows button { min-height: 34px; padding: 3px 10px; }
   .jobform .try-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
-  .jobform .try-chips button.chip { padding: 4px 10px; font-size: 13px; max-width: 100%; background: none; color: var(--text); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .jobform .try-chips button.chip { min-height: 30px; padding: 3px 10px; font-size: 13px; max-width: 100%; background: none; color: var(--text); border: 1px solid var(--line-strong); border-radius: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .jobform .try-out pre { max-height: 30vh; }
   .jobform .checks { display: flex; flex-wrap: wrap; gap: 10px 20px; margin-bottom: 16px; }
   dialog.am .jobform label.tick { flex-direction: row; align-items: center; gap: 8px; margin: 0 0 16px; }
@@ -214,15 +227,29 @@
   .jobform fieldset > small { display: block; margin-bottom: 8px; }
   .jobform fieldset > p { margin: 0 0 16px; }
   .jobform .presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin: 4px 0 12px; }
-  .jobform .presets button { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: inherit; font-weight: 500; }
-  .jobform .presets button:hover, .jobform .presets button:focus-visible { border-color: var(--accent, #6b4bd8); }
+  .jobform .presets button { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: inherit; font-weight: 500; }
+  .jobform .presets button:hover:not(:disabled), .jobform .presets button:focus-visible { background: var(--surface-2); border-color: var(--primary); }
   .jobform .presets button span { font-weight: 400; font-size: 13px; color: var(--muted); }
   #main > p, #main > h2, #main > button.text, #main > .err { margin-left: 16px; margin-right: 16px; }
-  @media (max-width: 720px) { aside { display: none; } }
+  /* Phone: the app list opens over the page from the Apps button. */
+  .topbar { display: none; }
+  @media (max-width: 720px) {
+    body { flex-direction: column; }
+    .topbar { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--line); }
+    aside { display: none; }
+    aside.open { display: flex; position: fixed; z-index: 20; left: 0; right: 0; top: 57px; bottom: 0; width: auto; overflow: auto; border-right: 0; }
+    aside.open h1 { display: none; }
+    aside.open #list { flex: none; padding-bottom: 8px; overflow: visible; }
+    aside.open > * { flex-shrink: 0; }
+    aside.open > div:first-of-type { padding-top: 12px !important; }
+    main { height: auto; min-height: 0; overflow: auto; }
+    .new { margin: 12px auto; width: calc(100% - 24px); padding: 16px; }
+  }
 </style>
 </head>
 <body>
-<aside>
+<div class="topbar"><strong>Dev Studio</strong><button type="button" class="text" id="menuBtn" aria-controls="side" aria-expanded="false">Apps</button></div>
+<aside id="side">
   <h1>Dev Studio</h1>
   <div style="padding: 0 16px 12px; display: flex; flex-direction: column; gap: 6px"><button id="newBtn" style="width:100%">New app</button><button id="importBtn" class="text" type="button" style="width:100%">Import project</button></div>
   <p class="tip trial" id="localTip" hidden><strong>This shared Dev Studio is a trial, for demos.</strong> We may remove it at any time. Build your apps with Docker on your own computer, in the editor you prefer: <a href="https://code.visualstudio.com/download" target="_blank" rel="noopener">VS Code</a> or <a href="https://www.jetbrains.com/webstorm/download/" target="_blank" rel="noopener">WebStorm</a>. <a href="https://www.ambivo.com/documentation/guides/dev-studio#docker" target="_blank" rel="noopener">How to start with Docker</a>. A private Dev Studio for your team only, for a fee, is coming soon.</p>
@@ -362,7 +389,7 @@
     <div id="delPlan" hidden></div>
     <label id="delConfirmRow" hidden>Type the app's name to confirm<input id="delConfirm" autocomplete="off" /></label>
     <div class="err" id="delErr" role="alert"></div>
-    <div class="row"><button type="button" class="text" id="delCancel">Cancel</button><button id="delGo">Delete</button></div>
+    <div class="row"><button type="button" class="text" id="delCancel">Cancel</button><button class="danger" id="delGo">Delete</button></div>
   </form>
 </dialog>
 
@@ -621,6 +648,20 @@ function askForKey(provider = 'claude') {
   });
 }
 
+// True when the click landed on the dialog's box and not on the dimmed area around it.
+function insideBox(el, e) {
+  const r = el.getBoundingClientRect();
+  return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+}
+
+// The phone menu: the Apps button shows the list; picking anything in it closes it.
+function showMenu(open) {
+  $('#side').classList.toggle('open', open);
+  $('#menuBtn').setAttribute('aria-expanded', String(open));
+}
+$('#menuBtn').onclick = () => showMenu(!$('#side').classList.contains('open'));
+$('#side').addEventListener('click', (e) => { if (e.target.closest('li[class], #newBtn, #importBtn, #keyBtn, #oaKeyBtn, #ambSignInBtn')) showMenu(false); });
+
 // A styled yes/no question. Resolves true on yes.
 function confirmInPage(title, text, yesLabel) {
   const dlg = $('#confirmDialog');
@@ -628,6 +669,8 @@ function confirmInPage(title, text, yesLabel) {
   dlg.showModal();
   return new Promise((resolve) => {
     const done = (v) => { dlg.close(); resolve(v); };
+    // A click on the dimmed area cancels, as Escape does.
+    dlg.onclick = (e) => { if (e.target === dlg && e.clientX && !insideBox(dlg, e)) done(false); };
     $('#confirmNo').onclick = () => done(false);
     $('#confirmYes').onclick = (e) => { e.preventDefault(); done(true); };
     dlg.oncancel = () => done(false);
@@ -1224,7 +1267,7 @@ async function downloadGuide(md, imageUrl, title) {
   const html = renderGuide(md, (f) => data[f] || '');
   const name = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'app';
   const doc = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title.replace(/</g, '&lt;')}: user guide</title>
-<style>body{font:16px/1.6 Roboto,system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 16px;color:#1d1b20}img{max-width:100%;border:1px solid #cac4d0;border-radius:8px}table{border-collapse:collapse}td,th{border:1px solid #cac4d0;padding:4px 8px;text-align:left}code{background:#f3edf7;padding:1px 4px;border-radius:4px}</style></head><body>${html}</body></html>`;
+<style>body{font:16px/1.6 system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 16px;color:#0f172a}img{max-width:100%;border:1px solid #e2e8f0;border-radius:8px}table{border-collapse:collapse}td,th{border:1px solid #e2e8f0;padding:4px 8px;text-align:left}code{background:#f1f5f9;padding:1px 4px;border-radius:4px}</style></head><body>${html}</body></html>`;
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([doc], { type: 'text/html' })), download: `${name}-user-guide.html` });
   document.body.append(a); a.click(); a.remove();
 }

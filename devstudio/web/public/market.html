@@ -6,28 +6,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="referrer" content="no-referrer" />
 <title>Install an app from the marketplace</title>
-<link rel="preconnect" href="https://fonts.gstatic.com" />
-<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
 <style>
-  :root { --primary: #6750a4; --on-primary: #fff; --surface: #fef7ff; --surface-2: #f3edf7; --line: #cac4d0; --text: #1d1b20; --muted: #49454f; --error: #b3261e; --ok: #1e6b52; --ok-bg: #e3f2ec; }
+  :root { --hover: #f1f5f9; --line-strong: #cbd5e1; --radius: 6px; --primary: #171717; --on-primary: #fff; --surface: #fff; --surface-2: #f8fafc; --line: #e2e8f0; --text: #0f172a; --muted: #5b6779; --error: #b91c1c; --ok: #15803d; --ok-bg: #f0fdf4; }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.5 Roboto, sans-serif; color: var(--text); background: var(--surface-2); }
+  body { margin: 0; font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--text); background: var(--surface-2); }
   main { max-width: 560px; margin: 0 auto; padding: 24px 16px 48px; }
-  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin-top: 16px; }
-  h1 { font-size: 22px; margin: 8px 0 0; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; margin-top: 16px; }
+  h1 { font-size: 24px; line-height: 1.25; margin: 4px 0 0; }
   h2 { font-size: 17px; margin: 0 0 8px; }
   p { margin: 8px 0; }
   .muted { color: var(--muted); }
   .error { color: var(--error); }
-  .ok { background: var(--ok-bg); color: var(--ok); border-radius: 12px; padding: 12px 14px; }
+  .ok { background: var(--ok-bg); color: var(--ok); border-radius: var(--radius); padding: 12px 14px; }
   ul.objects { margin: 8px 0 0; padding-left: 20px; }
   ul.objects li small { color: var(--muted); }
   label { display: flex; flex-direction: column; gap: 4px; font-weight: 500; margin-top: 12px; }
   .host { font-weight: 400; color: var(--muted); font-size: 13px; }
-  input { font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; width: 100%; background: #fff; }
+  input { font: inherit; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); width: 100%; background: #fff; min-height: 44px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
-  button { font: inherit; font-weight: 500; border: 0; border-radius: 20px; padding: 10px 18px; cursor: pointer; background: var(--primary); color: var(--on-primary); }
-  button.text { background: none; color: var(--primary); }
+  button { font: inherit; font-weight: 500; min-height: 44px; border: 1px solid transparent; border-radius: var(--radius); padding: 9px 20px; cursor: pointer; background: var(--primary); color: var(--on-primary); }
+  button:hover:not(:disabled) { background: #333; }
+  button.text { background: #fff; border-color: var(--line-strong); color: var(--text); }
+  button.text:hover:not(:disabled) { background: var(--surface-2); }
+  a { color: var(--text); }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
   button:disabled { opacity: .5; cursor: default; }
   [hidden] { display: none !important; }
 </style>

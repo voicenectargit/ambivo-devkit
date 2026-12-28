@@ -112,7 +112,10 @@ node ${CLAUDE_PLUGIN_ROOT}/scripts/ambivo-screenshot.mjs /samples            # d
 node ${CLAUDE_PLUGIN_ROOT}/scripts/ambivo-screenshot.mjs /samples --phone    # phone, 390 wide
 ```
 
-It prints where the PNG is (under `.ambivo/screens/`, never shipped). Check the layout, the Ambivo look,
+It prints where the PNG is (under `.ambivo/screens/`, never shipped). It then checks the page. "Faults found" (exit code 2) are
+certain: sideways scrolling on a phone, a blank page, script errors and failed requests. Fix them. "Look at
+these" are guesses, such as an empty column or a message on screen: judge each against the PNG, and leave
+correct screens alone. "Not checked" means that screen was not looked at, so say so in your reply. Check the layout, the Ambivo look,
 the empty and error states, and the phone width. Pages behind sign-in need `AMBIVO_TOKEN` (the sandbox
 session) and the starter's development-only hook in `AuthService`. An app made from an older starter may
 not have the hook; add it to the `AuthService` constructor:

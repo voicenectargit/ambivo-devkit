@@ -435,7 +435,10 @@ npm run ambivo:screenshot -- /samples            # desktop, 1280 wide
 npm run ambivo:screenshot -- /samples --phone    # phone, 390 wide
 ```
 
-It prints where the PNG is (under `.ambivo/screens/`, never shipped). Check the layout, the Ambivo look,
+It prints where the PNG is (under `.ambivo/screens/`, never shipped). It then checks the page. "Faults found" (exit code 2) are
+certain: sideways scrolling on a phone, a blank page, script errors and failed requests. Fix them. "Look at
+these" are guesses, such as an empty column or a message on screen: judge each against the PNG, and leave
+correct screens alone. "Not checked" means that screen was not looked at, so say so in your reply. Check the layout, the Ambivo look,
 the empty and error states, and the phone width. Pages behind sign-in need `AMBIVO_TOKEN` (the sandbox
 session) and the starter's development-only hook in `AuthService`. An app made from an older starter may
 not have the hook; add it to the `AuthService` constructor:
@@ -1207,6 +1210,18 @@ protected addToCalendar(followUp: FollowUp): void {
 - Make a new `requestId` for each attempt (`crypto.randomUUID()`), and reuse it when retrying that attempt.
 - A link is a request for money. It is not paid until Ambivo says so: never mark a record paid because
   a link was made.
+- A link with no invoice cannot be checked. The app cannot tell whether it was paid.
+- To check a payment, make one Ambivo invoice for it first. It needs `stage: 'open'`, a `contact_id` or
+  `account_id`, a total above 0 and the same currency as the link. A draft invoice is refused. Invoice
+  amounts are whole units (25.0) and link amounts are minor units (2500). The link amount must equal the
+  invoice balance. An open invoice goes into the company's books, so tell the user before adding this.
+- Then `paymentLink({ ..., invoiceId })`, and `invoicePayment(invoiceId)` gives `state` (`paid`, `open` or
+  `closed`) and `balance`. Check when the screen opens and from a "Check payment" button. A refund does
+  not change `paid`.
+- Make a new `requestId` whenever the amount, currency or invoice changes. An old one returns the old link.
+- Companies that invoice through Stripe or QuickBooks: this flow is untested for them. Say so.
+- Only some roles may make a link. Admins can, and so can roles that may create payments. Show the refusal
+  Ambivo returns.
 - **Never call `user/payment/link` or `user/payment/checkout` to test.** They act on a real Stripe
   account. Build the screen, and ask the partner to try it.
 
@@ -1742,6 +1757,9 @@ A phase starts in a new conversation with a message like "You are starting phase
    npm run ambivo:screenshot -- /samples --phase <id>
    npm run ambivo:screenshot -- /samples --phase <id> --phone
    ```
+
+   The command also lists "Faults found" and exits with code 2. Fix each one, or name it in the handoff
+   note with the reason. Judge the "Look at these" lines against the PNG. Name any "Not checked" screen.
 
    Fix what looks wrong (layout, the Ambivo look, empty and error states), build again, and take the
    screenshots again. The partner sees them next to the phase in Dev Studio before approving it.

@@ -173,6 +173,9 @@ A phase starts in a new conversation with a message like "You are starting phase
    node ${CLAUDE_PLUGIN_ROOT}/scripts/ambivo-screenshot.mjs /samples --phase <id> --phone
    ```
 
+   The command also lists "Faults found" and exits with code 2. Fix each one, or name it in the handoff
+   note with the reason. Judge the "Look at these" lines against the PNG. Name any "Not checked" screen.
+
    Fix what looks wrong (layout, the Ambivo look, empty and error states), build again, and take the
    screenshots again. The partner sees them next to the phase in Dev Studio before approving it.
 
