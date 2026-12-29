@@ -412,6 +412,14 @@ components, not its own. The code check (`ambivo-check`) refuses the common ways
 
 - Build layout from the atoms, not hand-written flex and margins. When an atom almost fits, use it anyway.
 - Empty, error and loading states of a block are `am-block-status`.
+  Put its words in a slot: `am-status-title`, `am-status-hint` or `am-status-action`. Text placed straight
+  inside the tag never shows, so an error turns into a lone icon. The build and checks do not catch this.
+
+  ```html
+  <am-block-status icon="error" intent="error">
+    <span am-status-title>{{ message() }}</span>
+  </am-block-status>
+  ```
 - A record's status (Open, In trials, Approved) is `<am-status>`: a coloured dot and the label. Tags, a
   stage name and a count of what is missing are `<am-tag>`. Both are in `src/app/ui` (see "Page
   layouts"). Never build a status or tag from a `span` with your own colours, padding and radius, and
