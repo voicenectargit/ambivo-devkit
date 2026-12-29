@@ -1,6 +1,6 @@
 ---
 name: ambivo-connectors
-description: Use the services a client company already connected to Ambivo - Google or Microsoft calendar, Google Drive or OneDrive files, email, Stripe card payments, PayPal.Me, a linked bank - from an Ambivo app, with no keys or sign-in of the app's own. Use when the app should add or show calendar events, open the person's files, send email, take a payment, or check the bank is linked, and in phase 0 when the client mentions any of these.
+description: Use the services a client company already connected to Ambivo - Google or Microsoft calendar, Google Drive or OneDrive files, email, Stripe card payments, PayPal.Me, a linked bank - from an Ambivo app, with no keys or sign-in of the app's own. Use when the app should add or show calendar events, show free times and recent email, open the person's files, send email, take a payment, or check the bank is linked, and in phase 0 when the client mentions any of these.
 ---
 
 # Connected services
@@ -86,6 +86,45 @@ protected addToCalendar(followUp: FollowUp): void {
 }
 ```
 
+## Showing calendar, free times and email
+
+The service reads, and three components show what it read. They are in `src/app/ui/`.
+
+| Screen needs | Call | Show with |
+|---|---|---|
+| Events between two dates | `calendarEvents(from, to)` | `<am-event-list [events]="events()" />` |
+| Times that can be booked | `freeTimes({ from, to, minutes, hours, days })` | `<am-free-times [times]="times()" (picked)="pick($event)" />` |
+| Newest inbox messages | `recentEmail(days, limit)` | `<am-email-list [messages]="messages()" />` |
+
+```ts
+private connections = inject(ConnectionsService);
+protected events = signal<CalendarEvent[]>([]);
+protected error = signal('');
+
+ngOnInit(): void {
+  const from = new Date();
+  const to = new Date(from.getTime() + 7 * 24 * 60 * 60 * 1000);
+  this.connections
+    .calendarEvents(from, to)
+    .pipe(indicate(this.busy), takeUntilDestroyed(this.destroyRef))
+    .subscribe({ next: (e) => this.events.set(e), error: (e) => this.error.set(errorText(e)) });
+}
+```
+
+- Everything shown is the signed-in person's own. A manager does not see a rep's calendar or mail this way.
+- Show the error message in place of the list. An empty list means there is nothing in the range.
+- **Bookings** made on the person's Ambivo booking page are put on their calendar, so `calendarEvents`
+  shows them with everything else. The app cannot tell a booking from any other event. There is no tested way to
+  list bookings on their own: say so in the brief, and do not use `user/appointments/manage` for it.
+- `freeTimes` only shows open times. Picking one books nothing. `addEvent` puts it on the person's own
+  calendar and invites nobody.
+- `freeTimes` is allowed 10 times a minute. Ask when the screen opens or the dates change, never on a timer.
+- `recentEmail` reads the inbox of the person's own mailbox and leaves messages unread. Show previews as
+  text. Never put email content in `innerHTML`, and never save it in a custom object unless the brief says
+  so and the screen tells the person.
+- Declare `calendar` for events and free times, and `mailbox` for email.
+- These reads have tests with made-up replies. Ask the partner to try them with a real calendar and inbox.
+
 ## Payments
 
 - `amount` is in minor units: 2500 is 25.00.
@@ -116,9 +155,9 @@ protected addToCalendar(followUp: FollowUp): void {
 ## Email
 
 `sendEmail({ to, subject, text })` sends from the signed-in person's own connected mailbox. It sends
-only when the person presses a button that says who gets it. **Never send one to test.** Reading mail
-(`email/message/search_messages`) has no tested pattern here: read the `crm` spec first and say it is new
-ground.
+only when the person presses a button that says who gets it. **Never send one to test.** To show mail, use
+`recentEmail` (above). Opening a whole message or replying has no tested pattern here: read the `crm` spec
+first and say it is new ground.
 
 ## Bank
 

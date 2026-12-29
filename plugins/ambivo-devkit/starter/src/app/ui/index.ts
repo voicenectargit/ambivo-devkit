@@ -6,3 +6,6 @@ export { StatusComponent } from './status.component';
 export { TagComponent } from './tag.component';
 export { HighlightCardComponent } from './highlight-card.component';
 export { FieldRowComponent, FieldSectionComponent } from './field-row.component';
+export { EventListComponent } from './event-list.component';
+export { FreeTimesComponent } from './free-times.component';
+export { EmailListComponent } from './email-list.component';

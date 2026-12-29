@@ -18,6 +18,8 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { allowedPackages, expectedPackages, samePackages } from './ambivo-allowed.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const KIT = join(HERE, '..');
@@ -54,7 +56,20 @@ const texts = files.filter((f) => TEXT.test(f.path) && f.size <= 5 << 20)
     return { ...f, text, starts };
   });
 // A file byte for byte the same as Ambivo's own starter copy (tools, config) is Ambivo's code, not the partner's.
+// An app made with an earlier starter still has that starter's copy of the connected services file. These are
+// the SHA-256 of Ambivo's earlier copies of it. Add the old one here when the file changes.
+const EARLIER_COPIES = {
+  'src/app/core/connections/connections.service.ts': [
+    'a2aeab96886e5669d252db98d83b45a56d2fb05d0d74915bd8735fcf87a13ce1',
+    '0eedd88e3c377c3b4f112cdd1b29df26b9efa63051664448a46d507da156ae22',
+    'ba80dcc34ba34aa298f90e2cf9be80e7273d38754f8df367980e2fbebdba2bfe',
+    '5c3290b3c46ab5d5eca20c2336bb3b03f4241cb1ac6cb253c22a46099778e53d',
+    'c8e7e3b39971114e8ffeedfb20231134e2a90e6c614afc50cb942732d2a93ed1',
+    '17a1bdb68cad989eb4dedb79cca9b869d66e4d2dd4c1f881aab078b33c66c1fe',
+  ],
+};
 const fromStarter = (f) => {
+  if (EARLIER_COPIES[f.path]?.includes(createHash('sha256').update(f.text).digest('hex'))) return true;
   const ours = join(KIT, 'starter', f.path);
   try { return existsSync(ours) && readFileSync(ours, 'utf8') === f.text; } catch { return false; }
 };
@@ -119,9 +134,8 @@ function eachMatch(list, re, fn) {
     else {
       const starter = JSON.parse(readFileSync(join(KIT, 'starter', 'package.json'), 'utf8'));
       const known = new Set([...Object.keys(starter.dependencies || {}), ...Object.keys(starter.devDependencies || {})]);
-      let extra = [];
-      try { extra = JSON.parse(readFileSync(join(KIT, 'review', 'allowed-packages.json'), 'utf8')).packages || []; } catch { /* none */ }
-      for (const p of extra) known.add(p);
+      const allowed = allowedPackages();
+      for (const p of Object.keys(allowed)) known.add(p);
       const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}), ...(pkg.optionalDependencies || {}) };
       const unknown = Object.keys(deps).filter((d) => !known.has(d));
       // A version that is not a registry version can fetch code from anywhere (git, a URL, a file).
@@ -131,12 +145,14 @@ function eachMatch(list, re, fn) {
       for (const [d, v] of Object.entries(deps)) {
         if (starterDeps[d] && starterDeps[d] !== v) odd.push([d, `${v} (the starter has ${starterDeps[d]})`]);
       }
+      for (const [d, pin] of Object.entries(allowed)) {
+        if (d in deps && deps[d] !== pin.version) odd.push([d, `${deps[d]} (Ambivo allows ${pin.version})`]);
+      }
       const scripts = Object.keys(pkg.scripts || {}).filter((s) => /^(pre|post)?install$|^prepare$/.test(s));
       try {
         const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
         const ours = JSON.parse(readFileSync(join(KIT, 'starter', 'package-lock.json'), 'utf8'));
-        const strip = (l) => JSON.stringify(Object.fromEntries(Object.entries(l.packages || {}).filter(([k]) => k !== '')));
-        if (strip(lock) !== strip(ours)) scripts.push('package-lock.json is not the starter\'s');
+        if (!samePackages(lock.packages, expectedPackages(ours, deps, allowed))) scripts.push('package-lock.json is not the starter\'s');
       } catch { scripts.push('package-lock.json is missing or not valid JSON'); }
       // Ways to make npm or the build run other code: overrides, workspaces, a project .npmrc, and
       // builders in angular.json that are not Angular's own.
@@ -285,9 +301,9 @@ function eachMatch(list, re, fn) {
   const SERVICE_FILE = 'src/app/core/connections/connections.service.ts';
   // [name, calls on ConnectionsService, routes called directly]
   const SERVICES = [
-    ['calendar', /\.(?:calendar|addEvent)\s*\(/, /user\/(?:create_calendar_event|calendar\/)/],
+    ['calendar', /\.(?:calendar|addEvent|calendarEvents|freeTimes)\s*\(/, /user\/(?:create_calendar_event|calendar\/)/],
     ['drive', /\.drive\s*\(/, /\b[gm]drive\//],
-    ['mailbox', /\.(?:mailbox|sendEmail)\s*\(/, /email\/(?:message|folder)\//],
+    ['mailbox', /\.(?:mailbox|sendEmail|recentEmail)\s*\(/, /email\/(?:message|folder)\//],
     ['card_payments', /\.(?:cardPayments|paymentLink)\s*\(/, /user\/payment\/(?:link|checkout)/],
     ['paypal_me', /\.paypalMe\s*\(/, null],
     ['bank', /\.bank\s*\(/, /stripe\/financial-connections\//],

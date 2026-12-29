@@ -317,3 +317,53 @@ node ${CLAUDE_PLUGIN_ROOT}/scripts/ambivo-check.mjs .   # must report no problem
 Call `inject()` only in a class field or constructor, never inside `switchMap`, `map`, `then` or another
 callback: it throws when the callback runs. Do not turn a failed load into an empty list with
 `catchError(() => of([]))`. Show the error, or the screen looks like there is no data.
+
+## Extra packages
+
+An app uses the starter's packages. Ambivo has approved one more. Any other package fails the review.
+
+| Package | Version | For |
+|---|---|---|
+| `@duckdb/duckdb-wasm` | `1.32.0` exactly | SQL over data the app already holds, in the browser |
+
+Add it only when the app really needs SQL: totals and groups over thousands of rows, or a file the person
+picks (CSV, Parquet). For a list or a chart of a few hundred records, plain TypeScript is smaller.
+
+```sh
+npm install --save-exact --ignore-scripts @duckdb/duckdb-wasm@1.32.0
+```
+
+Serve its files from the app itself. In `angular.json`, add to the build `assets`:
+
+```json
+{ "glob": "duckdb-{mvp.wasm,eh.wasm,browser-mvp.worker.js,browser-eh.worker.js}",
+  "input": "node_modules/@duckdb/duckdb-wasm/dist", "output": "duckdb" }
+```
+
+Then load it only on the screen that needs it:
+
+```ts
+import type { AsyncDuckDB } from '@duckdb/duckdb-wasm';
+
+export async function openDuckDb(): Promise<AsyncDuckDB> {
+  const duckdb = await import('@duckdb/duckdb-wasm');
+  const at = (file: string) => new URL(`duckdb/${file}`, document.baseURI).toString();
+  const bundle = await duckdb.selectBundle({
+    mvp: { mainModule: at('duckdb-mvp.wasm'), mainWorker: at('duckdb-browser-mvp.worker.js') },
+    eh: { mainModule: at('duckdb-eh.wasm'), mainWorker: at('duckdb-browser-eh.worker.js') },
+  });
+  const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), new Worker(bundle.mainWorker!));
+  await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+  return db;
+}
+```
+
+- Never use `getJsDelivrBundles`: it loads code from an outside site, which the review refuses.
+- Never let SQL fetch from a web address, and never run `INSTALL` or `LOAD`. Both reach outside Ambivo.
+- The data lives in the person's browser and is gone when the page closes. Ambivo's records and custom
+  objects stay the place where things are kept.
+- The files are about 35 MB on first use. Tell the partner this is slow on a phone.
+- Whoever hosts the app must send `.wasm` files as `application/wasm`. With any other type DuckDB never
+  starts and shows no error, so give the screen a time limit and a message. This setup was tried on a
+  local web server only: open the DuckDB screen once where the app is really hosted.
+- Never build SQL by joining in what a person typed. Use a prepared statement.

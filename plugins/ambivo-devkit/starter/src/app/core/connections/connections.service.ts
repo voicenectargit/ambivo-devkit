@@ -2,7 +2,7 @@
 import { inject, Injectable } from '@angular/core';
 import { Observable, of, throwError } from 'rxjs';
 import { catchError, map, switchMap } from 'rxjs/operators';
-import { ApiService } from '../api/api.service';
+import { ApiService, toParams } from '../api/api.service';
 
 /**
  * `reconnect`: connected before, and the provider now refuses it.
@@ -26,6 +26,104 @@ export const CONNECT_PAGES = {
   /** Ambivo Books. */
   bank: 'https://books.ambivo.com/bank-feeds',
 } as const;
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  start: Date;
+  end: Date;
+  allDay: boolean;
+  location: string;
+  link: string;
+}
+
+export interface FreeTime {
+  start: Date;
+  end: Date;
+}
+
+export interface FreeTimesRequest {
+  from: Date;
+  to: Date;
+  /** Length of one booking. 30 when left out. */
+  minutes?: number;
+  /** Working hours as [from, to] on the 24 hour clock. 9 to 17 when left out. */
+  hours?: [number, number];
+  /** Days that take bookings: 0 is Monday, 6 is Sunday. Monday to Friday when left out. */
+  days?: number[];
+}
+
+export interface EmailSummary {
+  subject: string;
+  from: string;
+  /** Null when the message carries no date the app can read. */
+  date: Date | null;
+  /** Plain words. Never show it as HTML. */
+  preview: string;
+}
+
+interface EmailReply {
+  email_list?: { mail_headers?: Record<string, unknown>; latest_text?: unknown }[];
+}
+
+/** What `user/calendar/events` puts in `events_list`: one group for each calendar. */
+interface EventGroup {
+  events_list?: RawEvent[];
+}
+
+type RawTime = string | { dateTime?: string; date?: string; timeZone?: string } | undefined;
+
+interface RawEvent {
+  event_id?: string;
+  id?: string;
+  summary?: string;
+  start?: RawTime;
+  end?: RawTime;
+  location?: string;
+  htmlLink?: string;
+}
+
+interface Calendar {
+  calendarID?: string;
+  userid?: string;
+  is_default?: boolean;
+}
+
+const RECONNECT_CODES = ['PLEASE_RECONNECT_YOUR_CALENDAR_ACCOUNT', 'PLEASE_REAUTHORIZE_YOUR_CALENDAR_ACCOUNT'];
+const NO_CALENDAR_CODE = 'NO_CALENDAR_FOUND_PLEASE_CONNECT_YOUR_CALENDAR_ACCOUNT';
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** A day with no time is that day where the person is. `new Date('2026-05-01')` would be midnight in London. */
+const toTime = (raw: RawTime): { at: Date; allDay: boolean } | null => {
+  const value = typeof raw === 'string' ? raw : (raw?.dateTime ?? raw?.date);
+  if (!value) return null;
+  const allDay = DATE_ONLY.test(value);
+  const utc = typeof raw === 'object' && raw?.timeZone === 'UTC' && !/(Z|[+-]\d{2}:?\d{2})$/.test(value);
+  const at = new Date(allDay ? `${value}T00:00:00` : utc ? `${value}Z` : value);
+  return Number.isNaN(at.getTime()) ? null : { at, allDay };
+};
+
+const UTC_MIDNIGHT = /^(\d{4}-\d{2}-\d{2})T00:00:00(\.0+)?Z$/;
+
+/** A Microsoft all-day event arrives as midnight to midnight in UTC. Read it as those days. */
+const toSpan = (from: RawTime, to: RawTime) => {
+  const day = (raw: RawTime) => (typeof raw === 'string' ? UTC_MIDNIGHT.exec(raw)?.[1] : undefined);
+  const [first, last] = [day(from), day(to)];
+  return first && last && first < last ? [toTime({ date: first }), toTime({ date: last })] : [toTime(from), toTime(to)];
+};
+
+const safeLink = (link: string | undefined): string => (link?.startsWith('https://') ? link : '');
+
+/** Header names arrive in any letter case, and a value may be a list. */
+const header = (headers: Record<string, unknown> | undefined, name: string): string => {
+  const key = Object.keys(headers ?? {}).find((k) => k.toLowerCase() === name);
+  const value = key ? headers![key] : '';
+  return (Array.isArray(value) ? value.join(', ') : String(value ?? '')).trim();
+};
+
+const imapDay = (d: Date): string =>
+  `${d.getDate()}-${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]}-${d.getFullYear()}`;
 
 export interface NewEvent {
   title: string;
@@ -143,6 +241,132 @@ export class ConnectionsService {
   bank(): Observable<ConnectionState> {
     return this.read((s) =>
       !s.bank ? 'unknown' : !s.bank.connected ? 'off' : s.bank.reconnect_needed ? 'reconnect' : 'on',
+    );
+  }
+
+  /**
+   * The signed-in person's events in a range, soonest first. Bookings made on their Ambivo booking page
+   * are on their calendar, so they are here too.
+   */
+  calendarEvents(from: Date, to: Date): Observable<CalendarEvent[]> {
+    return this.api
+      .post<{ events_list?: EventGroup[] }>({
+        endpoint: 'user/calendar/events',
+        // Query values, as the Ambivo web app sends them. This route ignores a JSON body.
+        params: { startDateTime: from.toUTCString(), endDateTime: to.toUTCString() },
+      })
+      .pipe(
+        map((r) => {
+          const events = new Map<string, CalendarEvent>();
+          for (const raw of (r.events_list ?? []).flatMap((group) => group.events_list ?? [])) {
+            const [start, end] = toSpan(raw.start, raw.end);
+            const id = raw.event_id ?? raw.id;
+            if (!id || !start || !end) continue;
+            events.set(id, {
+              id,
+              title: raw.summary ?? '',
+              start: start.at,
+              end: end.at,
+              allDay: start.allDay,
+              location: raw.location ?? '',
+              link: safeLink(raw.htmlLink),
+            });
+          }
+          return [...events.values()].sort((a, b) => a.start.getTime() - b.start.getTime());
+        }),
+        catchError((e) => {
+          // The reconnect code arrives with an address after it.
+          const code = String(e?.code ?? '').split(' ')[0];
+          if (code === NO_CALENDAR_CODE) {
+            return throwError(() => new Error('Connect your calendar in Ambivo to see it here.'));
+          }
+          if (RECONNECT_CODES.includes(code)) {
+            return throwError(() => new Error('Connect your calendar again in Ambivo.'));
+          }
+          return throwError(() => e);
+        }),
+      );
+  }
+
+  /**
+   * Times the signed-in person's default calendar is free, for showing what can be booked.
+   * Ambivo allows 10 of these a minute, so ask when the screen opens or the person changes the dates.
+   */
+  freeTimes(request: FreeTimesRequest): Observable<FreeTime[]> {
+    const minutes = request.minutes ?? 30;
+    const days = request.days ?? [0, 1, 2, 3, 4];
+    const hours = request.hours ?? [9, 17];
+    return this.api.post<{ calendars?: Calendar[] }>({ endpoint: 'user/calendar/list', body: {} }).pipe(
+      switchMap((r) => {
+        const calendar = r.calendars?.find((c) => c.is_default) ?? r.calendars?.[0];
+        if (!calendar) return throwError(() => new Error('Connect your calendar in Ambivo to see free times.'));
+        return this.api.post<{ interval_slot_list?: number[] }>({
+          endpoint: 'public/user/calendar/freeslots',
+          // A form body: a calendar id is often an email address, and addresses end up in logs.
+          body: toParams({
+            calendarId: calendar.calendarID,
+            userid: calendar.userid,
+            startDateTime: request.from.toISOString(),
+            endDateTime: request.to.toISOString(),
+            delta_mins: minutes,
+            use_client_time_zone: true,
+            time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            op_hours_list: [0, 1, 2, 3, 4, 5, 6].map((day) => [days.includes(day) ? hours : [0, 0]]),
+          }),
+        });
+      }),
+      map((r) =>
+        (r.interval_slot_list ?? []).map((seconds) => ({
+          start: new Date(seconds * 1000),
+          end: new Date((seconds + minutes * 60) * 1000),
+        })),
+      ),
+    );
+  }
+
+  /**
+   * The newest messages in the inbox of the signed-in person's own mailbox. Reading leaves them unread.
+   * It asks which messages arrived, then fetches the summaries of the newest ones only.
+   */
+  recentEmail(days = 7, limit = 25): Observable<EmailSummary[]> {
+    const since = new Date();
+    since.setDate(since.getDate() - days);
+    return this.api.get<Status>({ endpoint: 'user/connections/status' }).pipe(
+      switchMap((s) => {
+        const from = s.mailboxes?.find((m) => m.own && !m.reconnect_needed)?.email;
+        if (!from) return throwError(() => new Error('Connect your email in Ambivo to see it here.'));
+        const mailbox = { authorized_mailbox: from, folder: 'INBOX' };
+        return this.api
+          .post<{ response?: { message_pages?: number[][] } }>({
+            endpoint: 'email/message/search_messages',
+            body: { ...mailbox, search_criteria: `SINCE ${imapDay(since)}`, page_size: limit },
+          })
+          .pipe(
+            switchMap((found) => {
+              // A higher number is a newer message.
+              const newest = (found.response?.message_pages ?? []).flat().sort((a, b) => b - a).slice(0, limit);
+              if (!newest.length) return of<EmailReply>({ email_list: [] });
+              return this.api.post<EmailReply>({
+                endpoint: 'email/message/uids/fetch_messages_summary',
+                body: { ...mailbox, message_uid_list: newest },
+              });
+            }),
+          );
+      }),
+      map((r) =>
+        (r.email_list ?? [])
+          .map((message): EmailSummary => {
+            const date = new Date(header(message.mail_headers, 'date'));
+            const text = Array.isArray(message.latest_text) ? message.latest_text.join(' ') : message.latest_text;
+            return {
+              subject: header(message.mail_headers, 'subject'),
+              from: header(message.mail_headers, 'from'),
+              date: Number.isNaN(date.getTime()) ? null : date,
+              preview: String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 200),
+            };
+          })
+          .sort((a, b) => (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0)),
+      ),
     );
   }
 

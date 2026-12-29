@@ -641,6 +641,56 @@ Call `inject()` only in a class field or constructor, never inside `switchMap`, 
 callback: it throws when the callback runs. Do not turn a failed load into an empty list with
 `catchError(() => of([]))`. Show the error, or the screen looks like there is no data.
 
+### Extra packages
+
+An app uses the starter's packages. Ambivo has approved one more. Any other package fails the review.
+
+| Package | Version | For |
+|---|---|---|
+| `@duckdb/duckdb-wasm` | `1.32.0` exactly | SQL over data the app already holds, in the browser |
+
+Add it only when the app really needs SQL: totals and groups over thousands of rows, or a file the person
+picks (CSV, Parquet). For a list or a chart of a few hundred records, plain TypeScript is smaller.
+
+```sh
+npm install --save-exact --ignore-scripts @duckdb/duckdb-wasm@1.32.0
+```
+
+Serve its files from the app itself. In `angular.json`, add to the build `assets`:
+
+```json
+{ "glob": "duckdb-{mvp.wasm,eh.wasm,browser-mvp.worker.js,browser-eh.worker.js}",
+  "input": "node_modules/@duckdb/duckdb-wasm/dist", "output": "duckdb" }
+```
+
+Then load it only on the screen that needs it:
+
+```ts
+import type { AsyncDuckDB } from '@duckdb/duckdb-wasm';
+
+export async function openDuckDb(): Promise<AsyncDuckDB> {
+  const duckdb = await import('@duckdb/duckdb-wasm');
+  const at = (file: string) => new URL(`duckdb/${file}`, document.baseURI).toString();
+  const bundle = await duckdb.selectBundle({
+    mvp: { mainModule: at('duckdb-mvp.wasm'), mainWorker: at('duckdb-browser-mvp.worker.js') },
+    eh: { mainModule: at('duckdb-eh.wasm'), mainWorker: at('duckdb-browser-eh.worker.js') },
+  });
+  const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), new Worker(bundle.mainWorker!));
+  await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+  return db;
+}
+```
+
+- Never use `getJsDelivrBundles`: it loads code from an outside site, which the review refuses.
+- Never let SQL fetch from a web address, and never run `INSTALL` or `LOAD`. Both reach outside Ambivo.
+- The data lives in the person's browser and is gone when the page closes. Ambivo's records and custom
+  objects stay the place where things are kept.
+- The files are about 35 MB on first use. Tell the partner this is slow on a phone.
+- Whoever hosts the app must send `.wasm` files as `application/wasm`. With any other type DuckDB never
+  starts and shows no error, so give the screen a time limit and a message. This setup was tried on a
+  local web server only: open the DuckDB screen once where the app is really hosted.
+- Never build SQL by joining in what a person typed. Use a prepared statement.
+
 ---
 
 ## The app's own data: custom objects
@@ -1204,6 +1254,45 @@ protected addToCalendar(followUp: FollowUp): void {
 }
 ```
 
+### Showing calendar, free times and email
+
+The service reads, and three components show what it read. They are in `src/app/ui/`.
+
+| Screen needs | Call | Show with |
+|---|---|---|
+| Events between two dates | `calendarEvents(from, to)` | `<am-event-list [events]="events()" />` |
+| Times that can be booked | `freeTimes({ from, to, minutes, hours, days })` | `<am-free-times [times]="times()" (picked)="pick($event)" />` |
+| Newest inbox messages | `recentEmail(days, limit)` | `<am-email-list [messages]="messages()" />` |
+
+```ts
+private connections = inject(ConnectionsService);
+protected events = signal<CalendarEvent[]>([]);
+protected error = signal('');
+
+ngOnInit(): void {
+  const from = new Date();
+  const to = new Date(from.getTime() + 7 * 24 * 60 * 60 * 1000);
+  this.connections
+    .calendarEvents(from, to)
+    .pipe(indicate(this.busy), takeUntilDestroyed(this.destroyRef))
+    .subscribe({ next: (e) => this.events.set(e), error: (e) => this.error.set(errorText(e)) });
+}
+```
+
+- Everything shown is the signed-in person's own. A manager does not see a rep's calendar or mail this way.
+- Show the error message in place of the list. An empty list means there is nothing in the range.
+- **Bookings** made on the person's Ambivo booking page are put on their calendar, so `calendarEvents`
+  shows them with everything else. The app cannot tell a booking from any other event. There is no tested way to
+  list bookings on their own: say so in the brief, and do not use `user/appointments/manage` for it.
+- `freeTimes` only shows open times. Picking one books nothing. `addEvent` puts it on the person's own
+  calendar and invites nobody.
+- `freeTimes` is allowed 10 times a minute. Ask when the screen opens or the dates change, never on a timer.
+- `recentEmail` reads the inbox of the person's own mailbox and leaves messages unread. Show previews as
+  text. Never put email content in `innerHTML`, and never save it in a custom object unless the brief says
+  so and the screen tells the person.
+- Declare `calendar` for events and free times, and `mailbox` for email.
+- These reads have tests with made-up replies. Ask the partner to try them with a real calendar and inbox.
+
 ### Payments
 
 - `amount` is in minor units: 2500 is 25.00.
@@ -1234,9 +1323,9 @@ protected addToCalendar(followUp: FollowUp): void {
 ### Email
 
 `sendEmail({ to, subject, text })` sends from the signed-in person's own connected mailbox. It sends
-only when the person presses a button that says who gets it. **Never send one to test.** Reading mail
-(`email/message/search_messages`) has no tested pattern here: read the `crm` spec first and say it is new
-ground.
+only when the person presses a button that says who gets it. **Never send one to test.** To show mail, use
+`recentEmail` (above). Opening a whole message or replying has no tested pattern here: read the `crm` spec
+first and say it is new ground.
 
 ### Bank
 

@@ -1,4 +1,6 @@
 {
-  "note": "Packages an app may use besides the starter's own. Added by Ambivo after a review; a partner asks dev-partner@ambivo.com.",
-  "packages": []
+  "note": "Packages an app may use besides the starter's own. Added by Ambivo after a review; a partner asks dev-partner@ambivo.com. Each one is pinned to a version and its lockfile entries in allowed-lock.json.",
+  "packages": [
+    "@duckdb/duckdb-wasm"
+  ]
 }

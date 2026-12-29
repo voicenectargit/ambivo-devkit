@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
+import { HttpParams } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { Observable, of, throwError } from 'rxjs';
+import { ApiError } from '../api/api-error';
 import { ApiService } from '../api/api.service';
 import { ConnectionsService, ConnectionState } from './connections.service';
 
@@ -123,5 +125,97 @@ describe('ConnectionsService', () => {
   it('explains a refused invoice read', () => {
     const refused = Object.assign(new Error('This address cannot reach Ambivo yet.'), { code: 'HTTP_403' });
     expect(invoice('inv1', refused).error).toBe('You cannot view this invoice. Ask your admin.');
+  });
+
+  describe('reading', () => {
+    let calls: { endpoint: string; params?: Record<string, unknown>; body?: unknown }[];
+    function reader(replies: Record<string, unknown>): ConnectionsService {
+      calls = [];
+      const answer = (r: { endpoint: string }) => {
+        calls.push(r);
+        const reply = replies[r.endpoint];
+        return reply instanceof ApiError ? throwError(() => reply) : of(reply);
+      };
+      TestBed.configureTestingModule({ providers: [{ provide: ApiService, useValue: { get: answer, post: answer } }] });
+      return TestBed.inject(ConnectionsService);
+    }
+    const failure = <T>(o: Observable<T>): string => {
+      let message = '';
+      o.subscribe({ error: (e: Error) => (message = e.message) });
+      return message;
+    };
+
+    it('lists events from every calendar, soonest first, once each', () => {
+      const s = reader({
+        'user/calendar/events': {
+          events_list: [
+            { events_list: [{ event_id: 'b', summary: 'Later', start: { dateTime: '2026-05-02T10:00:00Z' }, end: { dateTime: '2026-05-02T11:00:00Z' } }] },
+            {
+              events_list: [
+                { event_id: 'a', summary: 'All day', start: { date: '2026-05-01' }, end: { date: '2026-05-02' }, htmlLink: 'javascript:alert(1)' },
+                { event_id: 'b', summary: 'Later', start: '2026-05-02T10:00:00Z', end: '2026-05-02T11:00:00Z' },
+                { event_id: 'no-time' },
+              ],
+            },
+          ],
+        },
+      });
+      const events = value(s.calendarEvents(new Date('2026-05-01'), new Date('2026-05-08')));
+      expect(events.map((e) => [e.id, e.allDay, e.link])).toEqual([['a', true, ''], ['b', false, '']]);
+      expect(events[0].start.getDate()).toBe(1);
+      expect(calls[0].params).toEqual({ startDateTime: 'Fri, 01 May 2026 00:00:00 GMT', endDateTime: 'Fri, 08 May 2026 00:00:00 GMT' });
+    });
+
+    it('reads a Microsoft all-day event as that day', () => {
+      const s = reader({
+        'user/calendar/events': {
+          events_list: [{ events_list: [{ event_id: 'm', start: '2026-05-01T00:00:00Z', end: '2026-05-02T00:00:00Z' }] }],
+        },
+      });
+      const [event] = value(s.calendarEvents(new Date('2026-05-01'), new Date('2026-05-08')));
+      expect([event.allDay, event.start.getDate(), event.start.getHours()]).toEqual([true, 1, 0]);
+    });
+
+    it('says to connect again when the calendar sign-in has died', () => {
+      const dead = new ApiError('x', 'PLEASE_RECONNECT_YOUR_CALENDAR_ACCOUNT somewhere', 'user/calendar/events');
+      expect(failure(reader({ 'user/calendar/events': dead }).calendarEvents(new Date(), new Date()))).toBe(
+        'Connect your calendar again in Ambivo.',
+      );
+    });
+
+    it('asks for free times on the default calendar, closed at weekends', () => {
+      const s = reader({
+        'user/calendar/list': { calendars: [{ calendarID: 'other', userid: 'u1' }, { calendarID: 'main', userid: 'u1', is_default: true }] },
+        'public/user/calendar/freeslots': { interval_slot_list: [1_777_888_800] },
+      });
+      const [time] = value(s.freeTimes({ from: new Date('2026-05-04'), to: new Date('2026-05-05'), minutes: 45 }));
+      expect(time.end.getTime() - time.start.getTime()).toBe(45 * 60_000);
+      const form = calls[1].body as HttpParams;
+      expect(calls[1].params).toBeUndefined();
+      expect(form.get('calendarId')).toBe('main');
+      expect(JSON.parse(form.get('op_hours_list')!)).toEqual([[[9, 17]], [[9, 17]], [[9, 17]], [[9, 17]], [[9, 17]], [[0, 0]], [[0, 0]]]);
+    });
+
+    it('reads the newest email first, from the own mailbox only', () => {
+      const s = reader({
+        'user/connections/status': { mailboxes: [{ email: 'team', own: false }, { email: 'rep', own: true }] },
+        'email/message/search_messages': { response: { message_pages: [[3, 9], [12]] } },
+        'email/message/uids/fetch_messages_summary': {
+          email_list: [
+            { mail_headers: { Subject: 'Old', Date: 'Fri, 01 May 2026 09:00:00 +0000' }, latest_text: 'one\n two' },
+            { mail_headers: { subject: ['New'], date: 'Sat, 02 May 2026 09:00:00 +0000', from: 'buyer' } },
+          ],
+        },
+      });
+      const mail = value(s.recentEmail(7, 2));
+      expect(mail.map((m) => [m.subject, m.from, m.preview])).toEqual([['New', 'buyer', ''], ['Old', '', 'one two']]);
+      expect(calls[2].body).toEqual({ authorized_mailbox: 'rep', folder: 'INBOX', message_uid_list: [12, 9] });
+    });
+
+    it('reads no email when only a shared mailbox is connected', () => {
+      const s = reader({ 'user/connections/status': { mailboxes: [{ email: 'team', own: false }] } });
+      expect(failure(s.recentEmail())).toBe('Connect your email in Ambivo to see it here.');
+      expect(calls.length).toBe(1);
+    });
   });
 });
