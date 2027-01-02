@@ -171,6 +171,16 @@ export function excluded(path) {
 }
 
 /**
+ * The size field of a tar header: octal digits, or null. parseInt would take a minus sign, and a
+ * negative size moves the reader backwards or nowhere, so one bad header froze the server.
+ */
+export function tarSize(header) {
+  const end = header.indexOf(0, 124);
+  const text = header.toString('latin1', 124, end < 0 || end > 136 ? 136 : end).trim();
+  return /^[0-7]*$/.test(text) ? parseInt(text || '0', 8) : null;
+}
+
+/**
  * Parse a tar stream (ustar, pax and GNU long names) into regular files. The content is untrusted:
  * paths are checked, links and devices are skipped, and sizes are capped.
  */
@@ -181,7 +191,8 @@ export function parseTar(buf, limits = LIMITS) {
   while (off + 512 <= buf.length) {
     const h = buf.subarray(off, off + 512);
     if (h.every((x) => x === 0)) break;
-    const size = parseInt(str(h.subarray(124, 136)).trim() || '0', 8);
+    const size = tarSize(h);
+    if (size === null) throw new Error('The project archive is not a valid tar file.');
     const type = String.fromCharCode(h[156] || 48);
     const data = buf.subarray(off + 512, off + 512 + size);
     off += 512 + Math.ceil(size / 512) * 512;

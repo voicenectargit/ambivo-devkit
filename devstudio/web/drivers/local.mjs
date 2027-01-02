@@ -57,7 +57,9 @@ function childEnv(env) {
 }
 
 /** A stand-in for a child process whose stdin input is translated before it is written. */
-function wrap(child, dir) {
+function wrap(child, dir, log) {
+  // A command that ends before reading all its input breaks the pipe: logged, never left to stop the server.
+  child.stdin?.on('error', (err) => log(`local command: did not take all its input (${err.code || err.message})`));
   const stdin = child.stdin && {
     write: (data, ...rest) => child.stdin.write(typeof data === 'string' ? translate(data, dir) : data, ...rest),
     end: (data, ...rest) => child.stdin.end(typeof data === 'string' ? translate(data, dir) : data, ...rest),
@@ -76,7 +78,7 @@ function wrap(child, dir) {
 /**
  * @param root  the folder projects live in (the maker's folder, mounted at /work)
  */
-export function createLocalDriver({ root = '/work', previewPort = PREVIEW_PORT } = {}) {
+export function createLocalDriver({ root = '/work', previewPort = PREVIEW_PORT, log = console.log } = {}) {
   const run = promisify(execFile);
   const folders = new Map();   // id -> folder name under root
   const detached = new Map();  // id -> [child, ...] started with sh(..., { detach: true })
@@ -169,7 +171,7 @@ export function createLocalDriver({ root = '/work', previewPort = PREVIEW_PORT }
     const [cmd, ...args] = argv.map((a) => translate(a, dir));
     // stdin stays a pipe either way: `interactive` only matters to `docker exec -i`.
     const child = spawn(cmd, args, { cwd, env: childEnv(env), stdio: ['pipe', 'pipe', 'pipe'] });
-    return wrap(child, dir);
+    return wrap(child, dir, log);
   }
 
   /** A short shell command in the project's folder; resolves with { stdout }, rejects on a non-zero exit. */

@@ -9,6 +9,7 @@
 //   planImport(src)   the central directory only, nothing unpacked. Refuses:
 //                     - paths that leave the project (absolute, `..`, a drive letter, a backslash), control
 //                       characters, names that are not UTF-8, a name part over 255 bytes, a path over 1024
+//                       bytes, a path more than MAX_DEPTH names deep
 //                     - the same path twice, and a file that is also a folder of another file
 //                     - links (Unix mode 120000), encrypted entries, zip64, compression other than store/deflate
 //                     - a local header that does not match its central entry, and entries whose data overlap
@@ -17,7 +18,8 @@
 //                     - more than IMPORT_LIMITS.files files, a file over fileBytes, more than totalBytes in all
 //                     It also leaves out what never moves between Dev Studios: the download's list
 //                     (EXPORT_EXCLUDES: .env files, .git, .claude, node_modules, build output, zips), editor
-//                     files, and an assistant's settings (.claude*, .codex, .mcp.json), because a zip from
+//                     files, and an assistant's settings (.claude*, .codex, .mcp.json, CLAUDE.local.md,
+//                     AGENTS.override.md), because a zip from
 //                     someone else could steer the assistant here. Compared without case.
 //                     An app made elsewhere (no Ambivo starter) goes into original/, as the reference the
 //                     assistant rebuilds the app from, with the starter, in app/. AI instruction files in it
@@ -49,6 +51,7 @@ export const IMPORT_LIMITS = { files: 10000, fileBytes: 50 << 20, totalBytes: 20
 export const LINK_MAX = 500 * 1024 * 1024;
 export const LINK_LIMITS = { files: 10000, fileBytes: 100 << 20, totalBytes: 1024 << 20 };
 const MAX_CD = 32 << 20;   // a central directory larger than this is not a project's
+export const MAX_DEPTH = 64;   // names in one path: no source tree is near this deep
 export const MAX_RATIO = 100;                  // unpacked / packed, for files over 1 MB
 const RATIO_FROM = 1 << 20;
 const MB = (n) => `${Math.round(n / (1 << 20))} MB`;
@@ -168,15 +171,32 @@ function nameProblem(path) {
   // Control characters, text that is not UTF-8, and the invisible marks that change how a name reads.
   if (/[\x00-\x1f\x7f\ufffd\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(path)) return 'has a file name Dev Studio cannot read';
   if (Buffer.byteLength(path) > 1024) return 'has a file path longer than 1024 characters';
-  if (path.split('/').some((x) => Buffer.byteLength(x) > 255)) return 'has a file or folder name longer than 255 characters';
+  const parts = path.split('/');
+  if (parts.some((x) => Buffer.byteLength(x) > 255)) return 'has a file or folder name longer than 255 characters';
+  if (parts.length > MAX_DEPTH) return `has folders more than ${MAX_DEPTH} levels deep`;
   return null;
+}
+
+/**
+ * The paths that are also a folder of another path. Sorted with "/" as the lowest character (paths hold no
+ * control characters), what is inside a folder comes right after it. Memory stays near the size of the names.
+ */
+function filesThatAreFolders(paths) {
+  const sorted = [...paths].map((p) => p.replaceAll('/', '\0')).sort();
+  const out = new Set();
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i].startsWith(`${sorted[i - 1]}\0`)) out.add(sorted[i - 1].replaceAll('\0', '/'));
+  }
+  return out;
 }
 
 // What never moves between Dev Studios, by kind, for the note in the history. Compared in lower case.
 const KINDS = [
   ['.env files', (parts) => parts.some((x) => x.startsWith('.env'))],
   ['Git history', (parts) => parts.includes('.git')],
-  ['assistant settings', (parts) => parts.some((x) => x.startsWith('.claude') || x === '.codex' || x === '.mcp.json')],
+  ['assistant settings', (parts) => parts.some((x) => x.startsWith('.claude') || x === '.codex' || x === '.mcp.json'
+    // Personal instruction files the assistants read. Dev Studio and the starter never make them.
+    || x === 'claude.local.md' || x === 'agents.override.md')],
   ['build output', (parts) => parts.some((x) => ['node_modules', 'dist', '.angular', 'coverage'].includes(x))],
   ['editor files', (parts) => parts.some((x) => ['.idea', '.vscode', '.ds_store', '__macosx'].includes(x))],
   ['zip files', (parts) => parts[parts.length - 1].endsWith('.zip')],
@@ -262,15 +282,14 @@ export async function planImport(input, limits = IMPORT_LIMITS) {
     }
   }
   // The same path twice, or a file that is also a folder (app/a and app/a/b), cannot be unpacked.
-  const seen = new Set(), folders = new Set();
+  const seen = new Set();
   for (const f of files) {
     if (seen.has(f.path)) throw new ImportError(`This zip has ${shown(f.path)} twice. ${AGAIN}`);
     seen.add(f.path);
-    const parts = f.path.split('/');
-    for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join('/'));
   }
+  const both = filesThatAreFolders(seen);
   for (const f of files) {
-    if (folders.has(f.path)) throw new ImportError(`This zip has ${shown(f.path)} as a file and as a folder. ${AGAIN}`);
+    if (both.has(f.path)) throw new ImportError(`This zip has ${shown(f.path)} as a file and as a folder. ${AGAIN}`);
   }
 
   let leftOut = files.length - kept.length;

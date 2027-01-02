@@ -21,7 +21,8 @@
 // What the token cannot protect: code in the container can read it while the run goes (from the
 // assistant's environment, or /proc/<pid>/environ: same user), and use it from inside the container.
 // So each token has a spending cap: the relay reads the usage in every answer as it streams by, prices
-// it (an estimate, see PRICES), and refuses calls once the run's cap is spent. It also caps calls in
+// it (an estimate, see PRICES), and refuses calls once the run's cap is spent. A call the container leaves
+// before its usage arrived is counted by estimate (unfinishedUsage). It also caps calls in
 // flight at once, refuses requests that would make the provider fetch a URL or reach an MCP server,
 // and never follows a redirect (which would carry the key to another host).
 //
@@ -96,6 +97,34 @@ export function priceOf(provider, model, u = {}) {
   return u.speed === 'fast' ? usd * 2 : usd;
 }
 
+/** Output tokens a second, and tokens for one attached picture or file, for a call left unfinished. */
+const UNFINISHED_TOKENS_PER_SECOND = 100;
+const ATTACHMENT_TOKENS = 1600;
+
+/** About how many input tokens a request holds: a quarter of its text, and a fixed count per attachment. */
+function inputEstimate(parsed) {
+  let attached = 0;
+  const text = JSON.stringify(parsed, (k, v) => {
+    if (typeof v !== 'string' || v.length < 1000 || !(k === 'data' || v.startsWith('data:'))) return v;
+    attached++;
+    return '';
+  });
+  return Math.ceil(text.length / 4) + attached * ATTACHMENT_TOKENS;
+}
+
+/**
+ * The usage to count for a call the client left before the provider reported it. The provider bills what
+ * it read and what it had written by then. Input: as reported, else estimated from the request. Output:
+ * the larger of the text seen and the time the call ran (thinking is not always in the stream), never
+ * more than the request allowed.
+ */
+export function unfinishedUsage(usage, parsed, chars, seconds) {
+  const most = n(parsed?.max_tokens ?? parsed?.max_output_tokens) || 128_000;
+  const written = Math.min(most, Math.max(Math.ceil(chars / 4), Math.ceil(seconds * UNFINISHED_TOKENS_PER_SECOND)));
+  return { ...usage, input_tokens: usage.input_tokens ?? inputEstimate(parsed),
+    output_tokens: Math.max(n(usage.output_tokens), written), ...(parsed?.speed === 'fast' ? { speed: 'fast' } : {}) };
+}
+
 /**
  * Why the relay will not forward this request body, or ''. Refused: anything that makes the provider
  * fetch a URL or reach a server of the request's choosing (MCP servers and toolsets, server-side web
@@ -138,19 +167,22 @@ export function requestProblem(provider, j) {
 
 /**
  * Reads the usage out of an answer as its bytes pass (SSE or JSON), without holding the answer back.
- * finish() returns { model, usage } with the last values seen.
+ * finish() returns { model, usage } with the last values seen, whether the provider's final usage arrived
+ * (final), and how many characters of the answer's text went by (chars).
  */
 function meter(provider, model) {
-  let text = '', usage = {}, json = '', jsonOk = true;
+  let text = '', usage = {}, json = '', jsonOk = true, final = false, chars = 0;
   const dec = new TextDecoder();
   const take = (o) => {
     if (!o || typeof o !== 'object') return;
     if (provider === 'anthropic') {
       if (o.type === 'message_start' && o.message) { model = o.message.model || model; Object.assign(usage, o.message.usage || {}); }
-      else if (o.type === 'message_delta' && o.usage) Object.assign(usage, o.usage);
-      else if (o.type === 'message' && o.usage) { model = o.model || model; Object.assign(usage, o.usage); }
-    } else if (o.response?.usage) { model = o.response.model || model; usage = { ...o.response.usage }; }
-    else if (o.object === 'response' && o.usage) { model = o.model || model; usage = { ...o.usage }; }
+      else if (o.type === 'message_delta' && o.usage) { Object.assign(usage, o.usage); final = true; }
+      else if (o.type === 'message' && o.usage) { model = o.model || model; Object.assign(usage, o.usage); final = true; }
+      else if (o.type === 'content_block_delta') chars += String(o.delta?.text ?? o.delta?.thinking ?? o.delta?.partial_json ?? '').length;
+    } else if (o.response?.usage) { model = o.response.model || model; usage = { ...o.response.usage }; final = true; }
+    else if (o.object === 'response' && o.usage) { model = o.model || model; usage = { ...o.usage }; final = true; }
+    else if (typeof o.delta === 'string') chars += o.delta.length;
   };
   return {
     feed(chunk, sse) {
@@ -161,13 +193,13 @@ function meter(provider, model) {
       while ((i = text.indexOf('\n')) >= 0) {
         const line = text.slice(0, i).trim();
         text = text.slice(i + 1);
-        if (line.startsWith('data:') && line.includes('usage')) { try { take(JSON.parse(line.slice(5))); } catch { /* not JSON */ } }
+        if (line.startsWith('data:') && (line.includes('usage') || line.includes('delta'))) { try { take(JSON.parse(line.slice(5))); } catch { /* not JSON */ } }
       }
       if (text.length > (4 << 20)) text = '';   // a line this long carries no usage
     },
     finish() {
       if (jsonOk && json) { try { take(JSON.parse(json)); } catch { /* not JSON */ } }
-      return { model, usage };
+      return { model, usage, final, chars };
     },
   };
 }
@@ -349,14 +381,29 @@ export function createKeyRelay({ fetchImpl = fetch, log = console.log, now = Dat
     // A client that goes away stops the upstream call too.
     const ac = new AbortController();
     const gone = () => ac.abort();
+    if (res.destroyed) return undefined;   // already gone: nothing is sent, so nothing is spent
     res.on('close', gone);
+    const counted = !/count_tokens/.test(path);
+    const sentAt = now();
+    const spend = (model, usage) => {
+      const usd = priceOf(rec.provider, model, usage);
+      if (usd > 0) {
+        rec.spent += usd;
+        try { rec.onSpend?.(usd); } catch (err) { log(`key relay: project ${rec.projectId}: the cost was not recorded: ${err.message}`); }
+      }
+    };
+    const seconds = () => (now() - sentAt) / 1000;
     let answer;
     try {
       // redirect: 'manual': a redirect would carry the key to wherever it points.
       answer = await fetchImpl(`${up.base}${path}${query ? `?${query}` : ''}`, { method: req.method, headers, body: payload, signal: ac.signal, redirect: 'manual' });
     } catch {
       res.off('close', gone);
-      if (ac.signal.aborted) return undefined;
+      if (ac.signal.aborted) {
+        // The request was on its way when the client left: the provider may well bill it.
+        if (counted) spend(parsed?.model, unfinishedUsage({}, parsed, 0, seconds()));
+        return undefined;
+      }
       log(`key relay: project ${rec.projectId}: ${rec.provider} could not be reached`);
       return send(res, 502, { type: 'error', error: { type: 'api_error', message: 'The model API could not be reached' } });
     }
@@ -385,7 +432,7 @@ export function createKeyRelay({ fetchImpl = fetch, log = console.log, now = Dat
     // the usage on the way past.
     res.flushHeaders?.();
     const sse = /event-stream/.test(pass['content-type']);
-    const m = status < 300 && !/count_tokens/.test(path) ? meter(rec.provider, parsed?.model) : null;
+    const m = status < 300 && counted ? meter(rec.provider, parsed?.model) : null;
     try {
       if (answer.body?.getReader) {
         const reader = answer.body.getReader();
@@ -393,7 +440,7 @@ export function createKeyRelay({ fetchImpl = fetch, log = console.log, now = Dat
           const { done, value } = await reader.read();
           if (done) break;
           m?.feed(value, sse);
-          if (!res.write(value)) await new Promise((r) => { res.once('drain', r); res.once('close', r); });
+          if (!res.write(value) && !res.destroyed) await new Promise((r) => { res.once('drain', r); res.once('close', r); });
           if (res.destroyed) { reader.cancel().catch(() => {}); break; }
         }
       } else { const b = Buffer.from(await answer.arrayBuffer()); m?.feed(b, sse); res.write(b); }
@@ -403,12 +450,8 @@ export function createKeyRelay({ fetchImpl = fetch, log = console.log, now = Dat
       res.off('close', gone);
       if (!res.writableEnded) res.end();
       if (m) {
-        const { model, usage } = m.finish();
-        const usd = priceOf(rec.provider, model, usage);
-        if (usd > 0) {
-          rec.spent += usd;
-          try { rec.onSpend?.(usd); } catch { /* the caller's problem */ }
-        }
+        const { model, usage, final, chars } = m.finish();
+        spend(model, !final && ac.signal.aborted ? unfinishedUsage(usage, parsed, chars, seconds()) : usage);
       }
     }
     return undefined;

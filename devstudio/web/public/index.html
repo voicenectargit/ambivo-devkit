@@ -677,8 +677,20 @@ function confirmInPage(title, text, yesLabel) {
   });
 }
 
+// A page that could not load says so, with a way to try again.
+function showLoadError(text, again) {
+  $('#main > .error[role=alert]')?.remove();
+  const box = Object.assign(document.createElement('div'), { className: 'error', role: 'alert' });
+  const retry = Object.assign(document.createElement('button'), { type: 'button', className: 'text', textContent: 'Try again' });
+  retry.onclick = () => { box.remove(); again(); };
+  box.append(`${text} `, retry);
+  $('#main').prepend(box);
+}
+
 async function loadList() {
-  const items = await api('/api/projects');
+  let items;
+  try { items = await api('/api/projects'); }
+  catch (e) { if (me) showLoadError(`Your apps could not be read. ${e.message}`, loadList); return; }
   $('#list').innerHTML = '';
   for (const p of items.sort((a, b) => b.created - a.created)) {
     const li = document.createElement('li');
@@ -1089,7 +1101,9 @@ let openSeq = 0;   // a later open() wins over one still loading, so two event s
 async function open(id) {
   const seq = ++openSeq;
   current = id; source?.close();
-  const p = await api(`/api/projects/${id}`);
+  let p;
+  try { p = await api(`/api/projects/${id}`); }
+  catch (e) { if (seq === openSeq && me) showLoadError(`This app could not be opened. ${e.message}`, () => open(id)); return; }
   if (seq !== openSeq) return;
   source?.close();
   $('#main').innerHTML = `
@@ -1159,6 +1173,12 @@ async function open(id) {
   if (act) box.scrollTop = Math.max(0, act.offsetTop - box.offsetTop - 8);
   source = new EventSource(`/api/projects/${id}/events`);
   source.onmessage = (m) => add(JSON.parse(m.data));
+  // After a dropped connection the server sends the whole history again, so the chat starts empty.
+  let connected = false;
+  source.onopen = () => {
+    if (connected) { $('#log')?.replaceChildren(); live = false; lastAssistant = ''; projectCost = 0; projectTokens = 0; }
+    connected = true;
+  };
   loadList();
 }
 
@@ -1189,11 +1209,17 @@ async function showShots(id, ph) {
 // guide's own images/ folder, links only to http(s) addresses.
 function renderGuide(md, imageUrl) {
   const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const inline = (t) => esc(t)
-    .replace(/!\[([^\]]*)\]\((?:\.\/)?images\/([A-Za-z0-9][A-Za-z0-9._-]{0,80}\.png)\)/g, (_, alt, f) => `<img alt="${alt}" src="${esc(imageUrl(f))}">`)
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>');
+  const marks = (t) => t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  // Pictures and links are set aside while the rest is formatted, so nothing is rewritten inside a tag.
+  const inline = (t) => {
+    const kept = [];
+    const keep = (html) => `\u0000${kept.push(html) - 1}\u0000`;
+    return marks(esc(String(t).replace(/\u0000/g, ''))
+      .replace(/!\[([^\[\]]*)\]\((?:\.\/)?images\/([A-Za-z0-9][A-Za-z0-9._-]{0,80}\.png)\)|\[([^\[\]\u0000]+)\]\((https?:\/\/[^)\s\u0000]+)\)/g,
+        (_, alt, f, label, href) => keep(f ? `<img alt="${alt}" src="${esc(imageUrl(f))}">`
+          : `<a href="${href}" target="_blank" rel="noopener">${marks(label)}</a>`)))
+      .replace(/\u0000(\d+)\u0000/g, (_, n) => kept[Number(n)]);
+  };
   const out = [];
   let list = null, para = [], table = null;
   const flush = () => {
@@ -3141,7 +3167,8 @@ $('#importBtn').onclick = showImport;
   try { me = await api('/api/me'); }
   catch (e) {
     if (e.signIn) { $('#localTip').hidden = !e.trialNotice; return showSignInPage(false, e.canApply, e.ways || { github: true, ambivo: false }); }
-    throw e;
+    showLoadError(`Dev Studio could not load. ${e.message}`, () => location.reload());
+    return;
   }
   showMe();
   loadList();

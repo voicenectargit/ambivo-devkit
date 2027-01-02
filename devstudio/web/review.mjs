@@ -69,7 +69,9 @@ export class ReviewError extends Error {
 // -prune from seeing ./node_modules, and every installed package's dist/ was refused (Deploy, 2026-11-04).
 const HIDDEN_FIND = "cd /work/app && find . -path ./node_modules -prune -o \\( -type l -o -name '*\\\\*' "
   + "-o -name '.env*' -o -name '*.zip' -o -name '.DS_Store' -o \\( -path './*/*' -type d \\( -name node_modules -o -name dist "
-  + "-o -name .angular -o -name .git -o -name .ambivo -o -name coverage -o -name .claude -o -name .idea -o -name .vscode \\) \\) \\) "
+  + "-o -name .angular -o -name .git -o -name .ambivo -o -name coverage -o -name .claude -o -name .idea -o -name .vscode \\) \\) "
+  // A line break in a name.
+  + "-o -name \"$(printf '*\\n*')\" \\) "
   + "-print | head -n 5; echo HIDDEN_CHECK_DONE";
 
 /**
@@ -110,6 +112,10 @@ export function tokenTenant(token) {
 
 /** What a submission sends to Ambivo, read from the frozen files. Throws ReviewError with a sentence. */
 export async function submissionFrom(files) {
+  // The fingerprint lists one file per line, so a name cannot hold a line break.
+  if (codeFiles(files).some((f) => f.path.includes('\n'))) {
+    throw new ReviewError('A file name has a line break in it. Rename that file, then submit again.');
+  }
   const byPath = new Map(codeFiles(files).map((f) => [f.path, f.content.toString('utf8')]));
   const read = async (rel) => (byPath.has(rel) ? byPath.get(rel) : null);
   const problems = await aboutProblems(read, async () => [...byPath.keys()].filter((p) => p.startsWith('src/app/')));
@@ -647,9 +653,9 @@ export function createReviews({ config, driver, stateObjects, fetchImpl = fetch,
       if (settings) build = SETTINGS_BUILD;
       else if (!packagesOk) build = { id: 'build', name: 'The app builds', status: 'skipped', detail: 'Not built: the package check failed.' };
       else {
-        // Installed from Ambivo's own package files, never the partner's lock (which could fetch anything);
-        // the packages check passed, so the app uses only packages the starter has. No install scripts.
-        const b = await step(cid, ['sh', '-c', `cp ${KIT}/starter/package.json ${KIT}/starter/package-lock.json /work/app/ && rm -f /work/app/.npmrc && `
+        // Installed from Ambivo's own package files, never the partner's lock (which could fetch anything):
+        // the starter's, plus Ambivo's pin of each approved package the app lists. No install scripts.
+        const b = await step(cid, ['sh', '-c', `node ${KIT}/scripts/ambivo-build-packages.mjs /work/app && rm -f /work/app/.npmrc && `
           + 'npm ci --ignore-scripts --no-audit --no-fund >/tmp/npm.log 2>&1 || { tail -n 20 /tmp/npm.log; exit 3; }; '
           + './node_modules/.bin/ng build >/tmp/ng.log 2>&1 || { tail -n 30 /tmp/ng.log; exit 4; }'],
         { timeoutMs: STEP_MS.build });

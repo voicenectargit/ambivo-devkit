@@ -24,6 +24,14 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const fail = (message) => { console.error(message); process.exit(1); };
+// The sandbox session is only ever given to an app running on this computer.
+const onThisComputer = (url) => {
+  try {
+    const h = new URL(url).hostname;
+    return h === 'localhost' || h.endsWith('.localhost') || h === '[::1]' || /^127(\.\d{1,3}){3}$/.test(h) || h === '0.0.0.0';
+  } catch { return false; }
+};
 
 // Runs in the page. `faults` are certain, `notes` are for a person to judge.
 const PAGE_CHECK = (phone) => {
@@ -167,7 +175,11 @@ await cdp('Page.navigate', { url: `${base}/` });
 await sleep(waitMs);
 
 let signedIn = false;
-if (process.env.AMBIVO_TOKEN) {
+// Where the page ended up counts, so a redirect away from this computer gets no session.
+const local = process.env.AMBIVO_TOKEN ? onThisComputer(base) && onThisComputer(await run('location.href')) : false;
+if (process.env.AMBIVO_TOKEN && !local) {
+  console.error('Not signed in: AMBIVO_TOKEN is only used for an app running on this computer (localhost).');
+} else if (process.env.AMBIVO_TOKEN) {
   const hasHook = await run('typeof globalThis.__ambivoDevSignIn === "function"');
   if (hasHook) {
     try { await run(`globalThis.__ambivoDevSignIn(${JSON.stringify(process.env.AMBIVO_TOKEN)})`); signedIn = true; }

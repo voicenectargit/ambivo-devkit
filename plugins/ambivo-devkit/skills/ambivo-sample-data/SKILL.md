@@ -63,7 +63,10 @@ The plugin's `ambivo` MCP server has two write tools. They check the sandbox rul
 
 **`sandbox_cleanup`**: `{project_dir, app_key?, dry_run?}` deletes every record the list holds,
 children first (custom records, payments, invoices, bills, orders, tasks, opportunities, leads,
-contacts, accounts, products), newest first within a type. Records already gone are dropped from
+contacts, accounts, products), newest first within a type. A record that other, unlisted records hang
+on is kept and returned in `kept`. `sandbox_write` delete refuses the whole call (`LINKED_RECORDS`)
+in the same case. Payments are limited to the three customer types, and owner and id fields are dropped
+on opportunities, orders, invoices, bills and payments. Records already gone are dropped from
 the list; failures stay on it with the reason. Run `dry_run: true` first and show the user the list.
 
 `.ambivo/` is in the starter's `.gitignore`, and `ambivo-bundle` leaves it out.

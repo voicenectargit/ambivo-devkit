@@ -7,7 +7,8 @@ import { execFile } from 'node:child_process';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sign, verify, parseCookies, cookie } from './session.mjs';
+import { sign, verify, parseCookies, cookie, hostName } from './session.mjs';
+import { oneByOne } from './onebyone.mjs';
 import { parseTar, findSecrets, createGitHub } from './github.mjs';
 import { PREVIEW_PORT, EXPORT_EXCLUDES } from './drivers/docker.mjs';
 import { zipFiles, clientFiles } from './zipfile.mjs';
@@ -218,6 +219,19 @@ function sameSecret(a, b) {
 }
 
 const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/** Only the scripts written in the page itself may run: nothing the page later inserts. */
+export function scriptPolicy(html) {
+  const hashes = [...String(html).matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map((m) => `'sha256-${createHash('sha256').update(m[1].replace(/\r\n/g, '\n')).digest('base64')}'`);
+  return `script-src ${hashes.join(' ') || "'none'"}; object-src 'none'; base-uri 'none'`;
+}
+
+function sendPage(res, headers, html) {
+  const text = String(html);
+  res.writeHead(200, { ...headers, 'Content-Security-Policy': scriptPolicy(text) });
+  return res.end(text);
+}
 
 function json(res, code, body, headers = {}) {
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
@@ -623,11 +637,28 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   // p-<id> and s-<id> can set cookies for the parent domain, and a planted ds_session ran the victim's
   // requests as the planter. Plain http (tests on a laptop) cannot use the prefix.
   const SESSION = cookieBase.secure ? '__Host-ds_session' : 'ds_session';
+  const OAUTH_COOKIE = hostName('ds_oauth', cookieBase.secure);
+
+  // Sessions ended with Sign out: sid -> when the cookie would end by itself anyway.
+  const SIGNED_OUT_KEY = 'sessions/signed-out.json';
+  const signedOut = new Map();
+  let signedOutRead = null;
+  const readSignedOut = () => (signedOutRead ||= (async () => {
+    const o = serverMode ? await stateObjects.get(SIGNED_OUT_KEY) : null;
+    if (o) for (const [sid, until] of Object.entries(JSON.parse(o.body.toString('utf8')))) if (until > Date.now()) signedOut.set(sid, until);
+  })().catch((err) => { signedOutRead = null; log(`signed-out sessions: ${err.message}`); }));
+  async function signOut(sid) {
+    await readSignedOut();
+    for (const [k, until] of signedOut) if (until <= Date.now()) signedOut.delete(k);
+    signedOut.set(sid, Date.now() + config.sessionMaxDays * 86400 * 1000);
+    await oneByOne(SIGNED_OUT_KEY, () => stateObjects.put(SIGNED_OUT_KEY, JSON.stringify(Object.fromEntries(signedOut)), { contentType: 'application/json' }))
+      .catch((err) => log(`signed-out sessions: ${err.message}`));
+  }
 
   function currentUser(req) {
     if (!serverMode) return LOCAL_USER;
     const s = verify(parseCookies(req.headers.cookie)[SESSION], config.sessionSecret, { scope: 'app' });
-    return s ? { id: String(s.uid), login: s.login, sid: s.sid, exp: s.exp, iat: s.iat, signed: s } : null;
+    return s && !signedOut.has(s.sid) ? { id: String(s.uid), login: s.login, sid: s.sid, exp: s.exp, iat: s.iat, signed: s } : null;
   }
 
   /**
@@ -996,7 +1027,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
    * The tries are one object per user. Read, change, write, with no condition: two tries at the same
    * moment on two servers can count as one. That is fine for a limit of a few tries in ten minutes.
    */
-  async function ambivoTry(uid, key = ambivoTriesKey(uid)) {
+  const ambivoTry = (uid, key = ambivoTriesKey(uid)) => oneByOne(key, () => countTry(key));
+  async function countTry(key) {
     const now = Date.now();
     const o = await stateObjects.get(key);
     let saved = [];
@@ -1104,9 +1136,9 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   // Email and password, then the emailed code when Ambivo asks for one (ambivo-signin.mjs). The password
   // goes to Ambivo in one request and is never kept or logged. Who may come in: access.decideAmbivo.
   // The code step waits in pendingStore under "entry-<random id>"; the id rides in a signed cookie.
-  const ENTRY_COOKIE = 'ds_ambivo_entry';
+  const ENTRY_COOKIE = hostName('ds_ambivo_entry', cookieBase.secure);
   const entryCookie = (pid) => cookie(ENTRY_COOKIE, pid ? sign({ pid, exp: Date.now() + AMBIVO_CODE_MS, scope: 'ambivo-entry' }, config.sessionSecret) : '',
-    { ...cookieBase, maxAge: pid ? AMBIVO_CODE_MS / 1000 : 0, path: '/auth' });
+    { ...cookieBase, maxAge: pid ? AMBIVO_CODE_MS / 1000 : 0 });
   const entryKey = (pid) => `entry-${pid}`;
   const ENTRY_CODE_TRIES = 5;   // wrong codes allowed for one emailed code
 
@@ -1194,14 +1226,12 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   }
 
   // ---- signing in with a code sent to a work email (server mode, emailcode.mjs) ------------------
-  const MAIL_COOKIE = 'ds_email_entry';
+  const MAIL_COOKIE = hostName('ds_email_entry', cookieBase.secure);
   const mailCookie = (cid) => cookie(MAIL_COOKIE, cid ? sign({ cid, exp: Date.now() + EMAIL_CODE_MS, scope: 'email-entry' }, config.sessionSecret) : '',
-    { ...cookieBase, maxAge: cid ? EMAIL_CODE_MS / 1000 : 0, path: '/auth' });
+    { ...cookieBase, maxAge: cid ? EMAIL_CODE_MS / 1000 : 0 });
 
   async function mailStart(req, body) {
-    // Server mode is reached only through Caddy: the last X-Forwarded-For entry is the address it saw.
-    const from = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean).at(-1) || req.socket?.remoteAddress || '';
-    const r = await emailCode.start(body.email, from);
+    const r = await emailCode.start(body.email, callerOf(req));
     return r.cid ? [200, { needCode: true }, [mailCookie(r.cid)]] : [r.status, { error: r.error }];
   }
 
@@ -1219,6 +1249,23 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     const sid = randomBytes(16).toString('base64url');
     return [200, { ok: true }, [...sessionCookies({ uid: decision.gid, login: r.email, via: decision.via, gid: decision.gid, gname: decision.gname }, sid), mailCookie(null)]];
   }
+
+  // ---- password tries per caller address ---------------------------------------------------------
+  // Server mode is reached only through Caddy: the last X-Forwarded-For entry is the address it saw.
+  const callerOf = (req) => String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean).at(-1) || req.socket?.remoteAddress || '';
+  const PASSWORD_TRIES_PER_ADDRESS = 30, PASSWORD_WINDOW_MS = 10 * 60 * 1000;
+  const passwordTries = new Map();
+  /** 0 when this address may send a password now (the try is counted), else the minutes to wait. */
+  function addressWait(req) {
+    const now = Date.now(), from = callerOf(req);
+    const recent = (passwordTries.get(from) || []).filter((t) => now - t < PASSWORD_WINDOW_MS);
+    if (recent.length >= PASSWORD_TRIES_PER_ADDRESS) return Math.ceil((recent[0] + PASSWORD_WINDOW_MS - now) / 60000);
+    recent.push(now);
+    passwordTries.set(from, recent);
+    if (passwordTries.size > 10_000) passwordTries.delete(passwordTries.keys().next().value);
+    return 0;
+  }
+  const PASSWORD_ROUTE = /^\/(?:auth\/ambivo\/start|market\/api\/sign-in|market\/[^/]+\/sign-in|deploy\/[^/]+\/sign-in)$/;
 
   // ---- preview ------------------------------------------------------------------------------
   function previewUrl(id, target) {
@@ -1326,15 +1373,15 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
     const st = sign({ state, exp: Date.now() + 10 * 60 * 1000, scope: 'oauth', ...(u ? { link: u.sid } : {}) }, config.sessionSecret);
     res.writeHead(302, {
       Location: github.authorizeUrl(state, redirectUri()),
-      'Set-Cookie': cookie('ds_oauth', st, { ...cookieBase, maxAge: 600, path: '/auth' }),
+      'Set-Cookie': cookie(OAUTH_COOKIE, st, { ...cookieBase, maxAge: 600 }),
       'Cache-Control': 'no-store',
     });
     res.end();
   }
 
   async function callback(req, res, url) {
-    const st = verify(parseCookies(req.headers.cookie).ds_oauth, config.sessionSecret, { scope: 'oauth' });
-    const clearState = cookie('ds_oauth', '', { ...cookieBase, maxAge: 0, path: '/auth' });
+    const st = verify(parseCookies(req.headers.cookie)[OAUTH_COOKIE], config.sessionSecret, { scope: 'oauth' });
+    const clearState = cookie(OAUTH_COOKIE, '', { ...cookieBase, maxAge: 0 });
     if (!st || !url.searchParams.get('state') || st.state !== url.searchParams.get('state') || !url.searchParams.get('code')) {
       return page(res, 400, 'Sign-in failed', `<h2>Sign-in did not finish</h2><p><a href="/auth/login">Try again</a>.</p>`, { 'Set-Cookie': clearState });
     }
@@ -1393,7 +1440,10 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
 
   async function logout(req, res) {
     const u = currentUser(req);
-    if (u?.sid) await ghTokens.remove(u.sid).catch((err) => log(`github token store: ${err.message}`));
+    if (u?.sid) {
+      await signOut(u.sid);
+      await ghTokens.remove(u.sid).catch((err) => log(`github token store: ${err.message}`));
+    }
     res.writeHead(200, {
       'Content-Type': 'application/json', 'Cache-Control': 'no-store',
       'Set-Cookie': [
@@ -2266,12 +2316,20 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
   const marketFooterOpts = { region: config.dataRegion, partnerCluster: isPartnerCluster(config), legalLinks: config.legalLinks };
   // One browser's visit to the install page. __Host-: only this exact host may set it.
   const MARKET_COOKIE = cookieBase.secure ? '__Host-ds_market' : 'ds_market';
+  const DEPLOY_COOKIE = hostName('ds_deploy', cookieBase.secure);
 
   // ---- requests -----------------------------------------------------------------------------
   const ROUTE = new RegExp(`^/api/projects(?:/(${ID}))?(?:/(events|messages|download|keys|preview|push|share|brief|phases|datamodel|settings|expiry|installable|guide|teardown|deploy|jobs|review|market))?(?:/([a-z][a-z0-9-]{0,39})/(start|approve|reopen|screens))?$`);
 
   async function handler(req, res) {
-    const url = new URL(req.url, 'http://x');
+    // Parsed on its own: `//[` is not a URL, and a throw out here would stop the whole server.
+    let url;
+    try {
+      url = new URL(req.url, 'http://x');
+    } catch {
+      res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+      return res.end('Bad request.');
+    }
     try {
       // A project's model calls through the key relay. First, in every mode: the token in the request is the
       // only key (no cookies, no sign-in), and a container reaches this host under a name the laptop checks
@@ -2318,12 +2376,12 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       }
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
         // no-store: the page changes often, and a cached copy hides fixes.
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY' });
-        return res.end(readFileSync(join(HERE, 'public', 'index.html')));
+        return sendPage(res, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY' }, readFileSync(join(HERE, 'public', 'index.html')));
       }
       if (url.pathname === '/healthz') return json(res, 200, { ok: true });
 
       if (serverMode) {
+        await readSignedOut();
         // Changes must come from the Dev Studio page itself (no cross-site form posts). Two routes take no
         // cookies and carry their own key instead, so a cross-site post gains nothing there: the review agent's
         // relay (/review-llm/<one-time token>) and uploads from the Docker Dev Studio and the dev kit
@@ -2342,6 +2400,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         if (req.method === 'POST' && (url.pathname === '/auth/ambivo/start' || url.pathname === '/auth/ambivo/code')) {
           let body;
           try { body = await readBody(req, 10000); } catch { return json(res, 400, { error: 'Enter your email and password.' }); }
+          const wait = url.pathname === '/auth/ambivo/start' ? addressWait(req) : 0;
+          if (wait) return json(res, 429, { error: `Too many sign-in tries. Wait ${wait} minutes, then try again.` });
           const [code, out, set = []] = url.pathname === '/auth/ambivo/start' ? await entryStart(body || {}) : await entryCode(req, body || {});
           return json(res, code, out, set.length ? { 'Set-Cookie': set } : {});
         }
@@ -2354,23 +2414,29 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         if (req.method === 'POST' && url.pathname === '/auth/logout') return await logout(req, res);
         if (req.method === 'GET' && url.pathname === '/auth/preview-check') return await previewCheck(req, res);
       }
+      if (serverMode && req.method === 'POST' && PASSWORD_ROUTE.test(url.pathname)) {
+        const wait = addressWait(req);
+        if (wait) return json(res, 429, { error: `Too many sign-in tries. Wait ${wait} minutes, then try again.` });
+      }
       // A client admin's deploy page and its calls. No Dev Studio sign-in: the link is the key.
       const dm = deploy && url.pathname.match(DEPLOY_ROUTE);
       if (dm) {
         const [, secret, act] = dm;
         if (!act && req.method === 'GET') {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
-            'Referrer-Policy': 'no-referrer' });
-          return res.end(readFileSync(join(HERE, 'public', 'deploy.html')));
+          return sendPage(res, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
+            'Referrer-Policy': 'no-referrer' }, readFileSync(join(HERE, 'public', 'deploy.html')));
         }
         let out;
-        if (act === 'info' && req.method === 'GET') out = await deploy.info(secret);
-        else if (act === 'sign-in' && req.method === 'POST') out = await deploy.signIn(secret, await readBody(req));
-        else if (act === 'verify' && req.method === 'POST') out = await deploy.verify(secret, await readBody(req));
-        else if (act === 'install' && req.method === 'POST') out = await deploy.install(secret, await readBody(req));
-        else if (act === 'cancel' && req.method === 'POST') out = await deploy.cancel(secret);
+        const given = parseCookies(req.headers.cookie)[DEPLOY_COOKIE] || '';
+        const visit = /^[A-Za-z0-9_-]{43}$/.test(given) ? given : randomBytes(32).toString('base64url');
+        if (act === 'info' && req.method === 'GET') out = await deploy.info(secret, visit);
+        else if (act === 'sign-in' && req.method === 'POST') out = await deploy.signIn(secret, await readBody(req), visit);
+        else if (act === 'verify' && req.method === 'POST') out = await deploy.verify(secret, await readBody(req), visit);
+        else if (act === 'install' && req.method === 'POST') out = await deploy.install(secret, await readBody(req), visit);
+        else if (act === 'cancel' && req.method === 'POST') out = await deploy.cancel(secret, visit);
         else out = [405, { error: 'Not allowed' }];
         res.setHeader('Referrer-Policy', 'no-referrer');
+        if (act === 'sign-in' && visit !== given) res.setHeader('Set-Cookie', cookie(DEPLOY_COOKIE, visit, { secure: cookieBase.secure, sameSite: 'Strict', maxAge: 3600 }));
         return json(res, out[0], out[1]);
       }
       // The marketplace install page: reusable, for any admin on this cluster. No Dev Studio sign-in.
@@ -2382,9 +2448,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
           res.writeHead(302, { Location: '/market?then=installed', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
           return res.end();
         }
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
-          'Referrer-Policy': 'no-referrer' });
-        return res.end(withMarketFooter(readFileSync(join(HERE, 'public', 'market-list.html'), 'utf8'), marketFooterOpts));
+        return sendPage(res, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
+          'Referrer-Policy': 'no-referrer' }, withMarketFooter(readFileSync(join(HERE, 'public', 'market-list.html'), 'utf8'), marketFooterOpts));
       }
       const ma = market && url.pathname.match(/^\/market\/api\/(info|sign-in|verify|cancel|apps|installed)$/);
       if (ma) {
@@ -2413,9 +2478,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       if (mm) {
         const [, listingId, act] = mm;
         if (!act && req.method === 'GET') {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
-            'Referrer-Policy': 'no-referrer' });
-          return res.end(withMarketFooter(readFileSync(join(HERE, 'public', 'market.html'), 'utf8'), marketFooterOpts));
+          return sendPage(res, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
+            'Referrer-Policy': 'no-referrer' }, withMarketFooter(readFileSync(join(HERE, 'public', 'market.html'), 'utf8'), marketFooterOpts));
         }
         const visit = parseCookies(req.headers.cookie)[MARKET_COOKIE] || '';
         let out;
@@ -2440,9 +2504,8 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       const vm = url.pathname.match(/^\/verify\/(AMB-[0-9A-Z]{4}-[0-9A-Z]{4})(\.json)?$/);
       if (vm && req.method === 'GET') {
         if (!vm[2]) {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
-            'Referrer-Policy': 'no-referrer' });
-          return res.end(readFileSync(join(HERE, 'public', 'verify.html')));
+          return sendPage(res, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
+            'Referrer-Policy': 'no-referrer' }, readFileSync(join(HERE, 'public', 'verify.html')));
         }
         const sha = String(url.searchParams.get('sha256') || '');
         let r;
@@ -2761,6 +2824,9 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       }
       if (sub === 'guide' && req.method === 'POST') {
         if (busy.has(id)) return json(res, 409, { error: 'The assistant is working. Write the guide when it finishes.' });
+        busy.add(id);
+        let handed = false;
+        try {
         if (!(await keyed(p))) return json(res, 428, { error: `Enter your ${keyName(p)} to continue.`, needKey: true, provider: providerOf(p) });
         await prepare(id);
         if (!(await driver.sh(id, 'test -f /work/app/package.json').then(() => true, () => false))) {
@@ -2770,7 +2836,9 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         await update(id, (rec) => { rec.guide = { cost: rec.guide?.cost ?? 0 }; });
         emit(id, { kind: 'user', text: 'Write the user guide.' });
         turn(id, isCodex(p) ? GUIDE_PROMPT_CODEX : GUIDE_PROMPT, { side: 'guide' });
+        handed = true;   // turn() releases it when the run ends
         return json(res, 202, { ok: true });
+        } finally { if (!handed) busy.delete(id); }
       }
       if (sub === 'guide' && req.method === 'GET') {
         await prepare(id);
@@ -2911,10 +2979,15 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
         if (!p.phases) return json(res, 409, { error: 'This app is not built in phases.' });
         if (busy.has(id)) return json(res, 409, { error: 'The assistant is working. Try again when it finishes.' });
         if (!PHASE_ID.test(phaseId)) return json(res, 404, { error: 'There is no such phase in the plan.' });
-        if (phaseAction === 'start' && !(await keyed(p))) return json(res, 428, { error: `Enter your ${keyName(p)} to continue.`, needKey: true, provider: providerOf(p) });
-        const [code, out] = phaseAction === 'start' ? await startPhase(p, phaseId)
-          : phaseAction === 'approve' ? await approvePhase(p, phaseId) : await reopenPhase(p, phaseId);
-        return json(res, code, out);
+        busy.add(id);
+        let handed = false;
+        try {
+          if (phaseAction === 'start' && !(await keyed(p))) return json(res, 428, { error: `Enter your ${keyName(p)} to continue.`, needKey: true, provider: providerOf(p) });
+          const [code, out] = phaseAction === 'start' ? await startPhase(p, phaseId)
+            : phaseAction === 'approve' ? await approvePhase(p, phaseId) : await reopenPhase(p, phaseId);
+          handed = phaseAction === 'start' && code === 202;   // turn() releases it when the run ends
+          return json(res, code, out);
+        } finally { if (!handed) busy.delete(id); }
       }
       if (sub === 'events' && req.method === 'GET') {
         const history = [...p.events];
@@ -3032,7 +3105,7 @@ export function createApp({ config, driver, keys, github = null, ambivoSessions 
       return json(res, 405, { error: 'Not allowed' });
     } catch (err) {
       if ((err instanceof BriefError || err instanceof ImportError) && !res.headersSent) return json(res, err.status, { error: err.message });
-      log(`error ${req.method} ${url.pathname}: ${err.message}`);
+      log(`error ${req.method} ${url.pathname.replace(/^\/(deploy|review-llm)\/[^/]+/, '/$1/...')}: ${err.message}`);
       if (res.headersSent) return res.end();
       return json(res, 500, { error: err.message });
     }

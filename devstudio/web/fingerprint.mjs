@@ -9,6 +9,7 @@
 // The same rule is in the dev kit's submit_app tool (mcp/src/fingerprint.mjs) and in Ambivo's
 // service/app_review.py docstring. test/fingerprint.test.mjs pins it with a fixed example.
 import { createHash } from 'node:crypto';
+import { tarSize } from './github.mjs';
 
 export const EXCLUDED_DIRS = ['node_modules', 'dist', '.angular', '.git', '.ambivo', 'coverage', '.claude', '.idea', '.vscode'];
 export const CERTIFICATE_PATH = 'src/install/ambivo-certificate.json';
@@ -88,6 +89,20 @@ export function tarOf(files) {
   return Buffer.concat(out);
 }
 
+/** The path of a pax record block, read by each record's own length, so a name is never cut short. */
+function paxPathOf(data) {
+  let off = 0, path = null;
+  while (off < data.length) {
+    const space = data.indexOf(32, off);
+    const len = space < 0 ? 0 : Number(data.toString('latin1', off, space));
+    if (!(len > 0)) break;
+    const rec = data.toString('utf8', space + 1, off + len - 1);
+    if (rec.startsWith('path=')) path = rec.slice(5);
+    off += len;
+  }
+  return path;
+}
+
 /**
  * Entries of an uploaded tar the fingerprint would not see, but a build of the sender's project could use:
  * links, names with a backslash, and .env* files in src/. Read from the raw headers (parseTar drops them).
@@ -99,11 +114,12 @@ export function tarSurprises(buf) {
   while (off + 512 <= buf.length && out.length < 20) {
     const h = buf.subarray(off, off + 512);
     if (h.every((x) => x === 0)) break;
-    const size = parseInt(str(h.subarray(124, 136)).trim() || '0', 8) || 0;
+    const size = tarSize(h);
+    if (size === null) { out.push('a file with an unreadable size'); break; }
     const type = String.fromCharCode(h[156] || 48);
     const data = buf.subarray(off + 512, off + 512 + size);
     off += 512 + Math.ceil(size / 512) * 512;
-    if (type === 'x') { const m = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(data.toString('utf8')); paxPath = m ? m[1] : null; continue; }
+    if (type === 'x') { paxPath = paxPathOf(data); continue; }
     if (type === 'L') { longName = str(data); continue; }
     if (type === 'g') continue;
     const prefix = str(h.subarray(345, 500));
@@ -113,6 +129,7 @@ export function tarSurprises(buf) {
     const base = path.split('/').pop();
     if (type === '1' || type === '2') out.push(`${path} (link)`);
     else if (path.includes('\\')) out.push(path);
+    else if (path.includes('\n')) out.push(`${path.replace(/\n/g, ' ')} (line break in the name)`);
     else if (/^src\//.test(path) && base.startsWith('.env')) out.push(path);
   }
   return out;

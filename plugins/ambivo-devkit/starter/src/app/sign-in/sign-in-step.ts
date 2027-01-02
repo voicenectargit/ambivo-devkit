@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
 import { Router } from '@angular/router';
 import { SignInStep } from '../core/auth/auth.types';
-import { ApiError } from '../core/api/api-error';
+import { ApiError, AppError } from '../core/api/api-error';
 
 /** Send the person to the screen for the next sign-in step. */
 export function goToStep(router: Router, step: SignInStep, next: string): void {
@@ -35,5 +35,6 @@ export function errorText(err: unknown): string {
     const left = err.attemptsRemaining;
     return left !== undefined ? $localize`${err.message}:message: ${left}:count: tries left.` : err.message;
   }
+  if (err instanceof AppError) return err.message;
   return $localize`Something went wrong. Try again.`;
 }

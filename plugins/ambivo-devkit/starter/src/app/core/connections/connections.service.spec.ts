@@ -4,6 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { Observable, of, throwError } from 'rxjs';
 import { ApiError } from '../api/api-error';
 import { ApiService } from '../api/api.service';
+import { errorText } from '../../sign-in/sign-in-step';
 import { ConnectionsService, ConnectionState } from './connections.service';
 
 describe('ConnectionsService', () => {
@@ -144,6 +145,12 @@ describe('ConnectionsService', () => {
       o.subscribe({ error: (e: Error) => (message = e.message) });
       return message;
     };
+    /** The words a screen shows for a failure. */
+    const shown = <T>(o: Observable<T>): string => {
+      let message = '';
+      o.subscribe({ error: (e) => (message = errorText(e)) });
+      return message;
+    };
 
     it('lists events from every calendar, soonest first, once each', () => {
       const s = reader({
@@ -183,17 +190,63 @@ describe('ConnectionsService', () => {
       );
     });
 
-    it('asks for free times on the default calendar, closed at weekends', () => {
+    const calendars = { calendars: [{ calendarID: 'other', userid: 'u1' }, { calendarID: 'main', userid: 'u1', is_default: true }] };
+    const seconds = (day: number, hour: number, minute = 0): number => new Date(2026, 4, day, hour, minute).getTime() / 1000;
+
+    it('asks the signed-in route for free times and keeps working hours where the person is', () => {
       const s = reader({
-        'user/calendar/list': { calendars: [{ calendarID: 'other', userid: 'u1' }, { calendarID: 'main', userid: 'u1', is_default: true }] },
-        'public/user/calendar/freeslots': { interval_slot_list: [1_777_888_800] },
+        'user/calendar/list': calendars,
+        'user/calendar/events': {
+          use_client_time_zone: true,
+          // Monday 4 May at 8:15, 9:00, 16:15 and 16:45, then Saturday 9 May at 10:00.
+          interval_slot_list: [seconds(4, 8, 15), seconds(4, 9), seconds(4, 16, 15), seconds(4, 16, 45), seconds(9, 10)],
+        },
       });
-      const [time] = value(s.freeTimes({ from: new Date('2026-05-04'), to: new Date('2026-05-05'), minutes: 45 }));
-      expect(time.end.getTime() - time.start.getTime()).toBe(45 * 60_000);
+      const times = value(s.freeTimes({ from: new Date(2026, 4, 4, 7, 37), to: new Date(2026, 4, 11), minutes: 45 }));
+      expect(times.map((t) => t.start.getTime() / 1000)).toEqual([seconds(4, 9), seconds(4, 16, 15)]);
+      expect(times[0].end.getTime() - times[0].start.getTime()).toBe(45 * 60_000);
       const form = calls[1].body as HttpParams;
+      expect(calls[1].endpoint).toBe('user/calendar/events');
       expect(calls[1].params).toBeUndefined();
+      expect(form.get('get_free_slots')).toBe('true');
       expect(form.get('calendarId')).toBe('main');
-      expect(JSON.parse(form.get('op_hours_list')!)).toEqual([[[9, 17]], [[9, 17]], [[9, 17]], [[9, 17]], [[9, 17]], [[0, 0]], [[0, 0]]]);
+      expect(form.get('startDateTime')).toBe(new Date(2026, 4, 4).toISOString());
+    });
+
+    it('offers no times when busy times cannot be checked', () => {
+      const s = reader({
+        'user/calendar/list': calendars,
+        'user/calendar/events': { use_client_time_zone: false, interval_slot_list: [seconds(4, 9)] },
+      });
+      const request = { from: new Date(2026, 4, 4), to: new Date(2026, 4, 5) };
+      expect(shown(s.freeTimes(request))).toBe('Free times need your company time zone. Ask your admin to set it.');
+    });
+
+    it('shows its own words when no calendar is connected', () => {
+      const s = reader({ 'user/calendar/list': { calendars: [] } });
+      expect(shown(s.freeTimes({ from: new Date(), to: new Date() }))).toBe('Connect your calendar in Ambivo to see free times.');
+      const none = new ApiError('x', 'NO_CALENDAR_FOUND_PLEASE_CONNECT_YOUR_CALENDAR_ACCOUNT', 'user/calendar/events');
+      TestBed.resetTestingModule();
+      expect(shown(reader({ 'user/calendar/events': none }).calendarEvents(new Date(), new Date()))).toBe(
+        'Connect your calendar in Ambivo to see it here.',
+      );
+    });
+
+    it('sends a new event as the local time on the clock', () => {
+      const s = reader({ 'user/create_calendar_event': { result: 1 } });
+      s.addEvent({ title: 'Call', start: new Date(2027, 4, 5, 9, 0), end: new Date(2027, 11, 15, 12, 5) }).subscribe();
+      expect((calls[0].body as { event_payload: unknown }).event_payload).toEqual({
+        event_name: 'Call',
+        start_date: '05-May-2027 09:0 AM',
+        end_date: '15-Dec-2027 12:5 PM',
+        time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
+    });
+
+    it('does not call a mailbox missing when it could not be checked', () => {
+      const s = reader({ 'user/connections/status': { mailboxes: null } });
+      expect(shown(s.recentEmail())).toBe('Your email could not be checked. Try again.');
+      expect(shown(s.sendEmail({ to: ['buyer'], subject: 's', text: 't' }))).toBe('Your email could not be checked. Try again.');
     });
 
     it('reads the newest email first, from the own mailbox only', () => {

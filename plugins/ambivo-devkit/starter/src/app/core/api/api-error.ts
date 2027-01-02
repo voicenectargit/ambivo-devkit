@@ -1,4 +1,9 @@
 // Copyright (c) 2026 Ambivo, Inc. Licensed under the MIT License. See LICENSE-AMBIVO-STARTER.txt.
+/** A failure the app words for the person. `errorText` shows its message. */
+export class AppError extends Error {
+  override name = 'AppError';
+}
+
 /**
  * A refusal from the Ambivo API. Same shape as ambivo-nx `ApiError`, so code
  * written against nx examples reads the same here.

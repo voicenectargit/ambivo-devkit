@@ -41,6 +41,7 @@ export function createProjectFiles({ objects, driver, image, tmpDir, log = conso
   const lastHash = new Map();   // `${id}/${part}` -> sha256 of the last upload from this server
   const running = new Map();    // id -> promise of the save in progress
   const again = new Set();      // ids whose save was asked for while one ran
+  const removed = new Set();    // deleted projects: nothing of theirs is stored again (ids are never reused)
 
   /** Export one volume to a gzip temp file. Returns { file, size, sha256 }. */
   async function exportPart(id, part) {
@@ -62,16 +63,22 @@ export function createProjectFiles({ objects, driver, image, tmpDir, log = conso
   async function saveNow(id, { onlyIfMissing = false } = {}) {
     let uploaded = 0;
     for (const part of PARTS) {
+      if (removed.has(id)) break;
       if (onlyIfMissing && (await objects.head(tarKey(id, part)))) continue;
       const t = await exportPart(id, part);
       try {
+        if (removed.has(id)) break;
         if (lastHash.get(`${id}/${part}`) === t.sha256) continue;
         try {
           await objects.putFile(tarKey(id, part), t.file, { size: t.size, sha256: t.sha256, ...(onlyIfMissing ? { ifNoneMatch: '*' } : {}) });
         } catch (err) {
           if (onlyIfMissing && err instanceof ConflictError) continue;   // another server saved it first
           throw err;
+        } finally {
+          // Deleted while this upload ran: take the upload back.
+          if (removed.has(id)) await drop(id, part).catch((err) => log(`project ${id}: removing a saved ${part} copy: ${err.message}`));
         }
+        if (removed.has(id)) break;
         lastHash.set(`${id}/${part}`, t.sha256);
         uploaded += t.size;
       } finally { try { unlinkSync(t.file); } catch {} }
@@ -80,6 +87,7 @@ export function createProjectFiles({ objects, driver, image, tmpDir, log = conso
   }
 
   function save(id, opts) {
+    if (removed.has(id)) return Promise.resolve();
     if (running.has(id)) { again.add(id); return running.get(id); }
     const p = (async () => {
       try {
@@ -115,8 +123,12 @@ export function createProjectFiles({ objects, driver, image, tmpDir, log = conso
     return 'restored';
   }
 
+  async function drop(id, part) { await objects.delete(tarKey(id, part)); lastHash.delete(`${id}/${part}`); }
+
   async function remove(id) {
-    for (const part of PARTS) { await objects.delete(tarKey(id, part)); lastHash.delete(`${id}/${part}`); }
+    removed.add(id);
+    again.delete(id);
+    for (const part of PARTS) await drop(id, part);
   }
 
   return { save, saveNow, restore, remove, idle: () => Promise.all(running.values()) };

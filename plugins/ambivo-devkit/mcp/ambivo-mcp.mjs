@@ -2991,7 +2991,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve2.call(this, root, ref);
+      let _sch = resolve3.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -3018,7 +3018,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve2(root, ref) {
+    function resolve3(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3848,7 +3848,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve2(baseURI, relativeURI, options) {
+    function resolve3(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4217,7 +4217,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve2,
+      resolve: resolve3,
       resolveComponent,
       equal,
       serialize,
@@ -23194,7 +23194,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve2) {
+function isRecursive(inst, stack, resolve3) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -23204,7 +23204,7 @@ function isRecursive(inst, stack, resolve2) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve2);
+      const answer = isRecursive(child, stack, resolve3);
       if (answer > result)
         result = answer;
     }
@@ -23215,7 +23215,7 @@ function isRecursive(inst, stack, resolve2) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve2) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve3) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -23279,7 +23279,7 @@ function isRecursive(inst, stack, resolve2) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve2 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve3 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -26395,12 +26395,12 @@ function hu_default() {
 function getArmenianPlural(count, one, many) {
   return Math.abs(count) === 1 ? one : many;
 }
-function withDefiniteArticle(word) {
-  if (!word)
+function withDefiniteArticle(word2) {
+  if (!word2)
     return "";
   const vowels = ["\u0561", "\u0565", "\u0568", "\u056B", "\u0578", "\u0578\u0582", "\u0585"];
-  const lastChar = word[word.length - 1];
-  return word + (vowels.includes(lastChar) ? "\u0576" : "\u0568");
+  const lastChar = word2[word2.length - 1];
+  return word2 + (vowels.includes(lastChar) ? "\u0576" : "\u0568");
 }
 var error24 = () => {
   const Sizable = {
@@ -41709,7 +41709,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
+        await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error62) {
@@ -41726,7 +41726,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       const earlyReject = (error62) => {
         reject(error62);
       };
@@ -41804,7 +41804,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve2(parseResult.data);
+            resolve3(parseResult.data);
           }
         } catch (error62) {
           reject(error62);
@@ -42066,12 +42066,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve2, interval);
+      const timeoutId = setTimeout(resolve3, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -43202,7 +43202,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
+      await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -43866,12 +43866,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve2) => {
+    return new Promise((resolve3) => {
       const json2 = serializeMessage(message);
       if (this._stdout.write(json2)) {
-        resolve2();
+        resolve3();
       } else {
-        this._stdout.once("drain", resolve2);
+        this._stdout.once("drain", resolve3);
       }
     });
   }
@@ -44447,13 +44447,36 @@ function toQuery(params) {
   const s = q.toString();
   return s ? `?${s}` : "";
 }
+function plainPath(input2) {
+  const path = "/" + String(input2).replace(/^\/+/, "").split("?")[0];
+  const bad = () => new AmbivoError(`This path cannot be used: ${JSON.stringify(path.slice(0, 200))}. Write it as find_operation lists it.`, "BAD_PATH");
+  let route;
+  try {
+    route = decodeURIComponent(path);
+  } catch {
+    throw bad();
+  }
+  if (/[\\#?%\x00-\x1f\x7f]/.test(route) || route.split("/").length !== path.split("/").length) throw bad();
+  if (route.split("/").some((s) => s === "." || s === "..")) throw bad();
+  let parsed;
+  try {
+    parsed = decodeURIComponent(new URL(path.slice(1), "https://host.invalid/").pathname);
+  } catch {
+    throw bad();
+  }
+  if (parsed !== route) throw bad();
+  return { path, route };
+}
 async function ambivo(method, path, { params, body, session = currentSession(), anonymous = false, allowText = false } = {}) {
   if (!anonymous) {
     if (!session) throw new AmbivoError("Not signed in. In a terminal, run: node <plugin>/mcp/ambivo-mcp.mjs login", "NOT_SIGNED_IN");
     if (session.expired) throw new AmbivoError("The Ambivo session has expired. In a terminal, run the login command again.", "SESSION_EXPIRED");
   }
   const base = session?.apiUrl || process.env.AMBIVO_API_URL || "https://ingress.ambivo.com/";
-  const url2 = new URL(String(path).replace(/^\/+/, "") + toQuery(params), base).toString();
+  plainPath(path);
+  const target = new URL(String(path).replace(/^\/+/, "") + toQuery(params), base);
+  if (target.origin !== new URL(base).origin) throw new AmbivoError("This path leads away from the Ambivo API.", "BAD_PATH");
+  const url2 = target.toString();
   const headers = { Accept: "application/json" };
   if (!anonymous) headers.Authorization = `Bearer ${session.token}`;
   if (body !== void 0) headers["Content-Type"] = "application/json";
@@ -44556,7 +44579,7 @@ function logout() {
 
 // src/sandbox.mjs
 import { readFileSync as readFileSync3, writeFileSync as writeFileSync3, mkdirSync as mkdirSync3, existsSync as existsSync3, statSync as statSync2, renameSync } from "node:fs";
-import { join as join3, isAbsolute } from "node:path";
+import { join as join3, isAbsolute, resolve } from "node:path";
 import { createHash } from "node:crypto";
 var PER_CALL = 50;
 var PER_PROJECT = 200;
@@ -44638,6 +44661,19 @@ var refuse = (message, code = "SAMPLE_FIELD_REFUSED") => {
   throw new AmbivoError(message, code);
 };
 var str2 = (v) => typeof v === "string" ? v : typeof v === "number" ? String(v) : "";
+function word(fields, key) {
+  const v = fields[key];
+  if (v === void 0) return "";
+  if (v === null) {
+    delete fields[key];
+    return "";
+  }
+  if (typeof v !== "string") refuse(`${key} must be text.`);
+  fields[key] = v.trim().toLowerCase();
+  return fields[key];
+}
+var OWNER_KEYS = ["userid", "user_id", "assign_to_userid"];
+var NOT_YOURS = "sample records belong to you, so nobody else is notified.";
 function dropKeys(fields, keys, notes, why) {
   for (const k of keys) {
     if (k in fields) {
@@ -44682,7 +44718,7 @@ var ENTITIES = {
     remove: (id) => ["POST", "/user/customer/account", { action: "delete", account_id: id, ...NO_AUTOMATION }],
     prepare(f, ctx) {
       partyFields(f, ctx, "account");
-      if (f.relationship_type !== void 0 && !["customer", "vendor", "partner", "prospect", "other"].includes(f.relationship_type)) {
+      if (f.relationship_type !== void 0 && !["customer", "vendor", "partner", "prospect", "other"].includes(word(f, "relationship_type"))) {
         refuse('relationship_type must be customer, vendor, partner, prospect or other. A vendor is an account with relationship_type "vendor".');
       }
     }
@@ -44715,9 +44751,9 @@ var ENTITIES = {
     convertedId: idAt("converted_contact_dict.id", "converted_contact_dict.contact_id"),
     prepare(f, ctx) {
       partyFields(f, ctx, "lead");
-      const status = str2(f.lead_status ?? f.status).toLowerCase();
-      if (status === "meeting-setup") refuse('lead_status "meeting-setup" is not allowed in sample data: it can convert the lead on its own. Use open, attempted or contacted.');
-      if (status && status !== "open") ctx.notes.add('Leads not in "open" can push a message to a linked app user; sample leads have none.');
+      const statuses = [word(f, "lead_status"), word(f, "status")];
+      if (statuses.includes("meeting-setup")) refuse('lead_status "meeting-setup" is not allowed in sample data: it can convert the lead on its own. Use open, attempted or contacted.');
+      if (statuses.some((s) => s && s !== "open")) ctx.notes.add('Leads not in "open" can push a message to a linked app user; sample leads have none.');
       f.notify_owner_on_new_lead = false;
     }
   },
@@ -44730,9 +44766,10 @@ var ENTITIES = {
     created: (res) => res?.data?.created === 1 || res?.data?.created === true,
     update: (id, f) => ["POST", "/user/opportunity", { action: "update", opportunity_id: id, page_size: 1, ...NO_AUTOMATION, payload: f }],
     remove: (id) => ["POST", "/user/opportunity", { action: "delete", opportunity_id: id, page_size: 1, ...NO_AUTOMATION }],
-    prepare(f, { isCreate }) {
-      dropKeys(f, ["opportunity_id"], /* @__PURE__ */ new Set(), "");
-      const stage = str2(f.stage).toLowerCase();
+    prepare(f, { isCreate, notes }) {
+      dropKeys(f, ["opportunity_id", "id", "_id"], notes, "the server sets it.");
+      dropKeys(f, OWNER_KEYS, notes, NOT_YOURS);
+      const stage = word(f, "stage");
       if (stage === "closed_won" || stage === "closed_lost") {
         refuse(`stage "${stage}" is not allowed in sample data: closing an opportunity creates an order or runs the lost steps. Use an open stage such as discovery or negotiation_review.`);
       }
@@ -44752,7 +44789,7 @@ var ENTITIES = {
     prepare(f, { notes, isCreate }) {
       dropKeys(
         f,
-        ["userid", "user_id", "assigned_to", "assignee_userid"],
+        ["userid", "user_id", "assign_to_userid", "assigned_to", "assignee_userid"],
         notes,
         "a task assigned to someone else notifies them. Sample tasks belong to you."
       );
@@ -44788,8 +44825,10 @@ var ENTITIES = {
     create: (f) => ["POST", "/user/order/manage", { action: "add", ...NO_AUTOMATION, payload: f }],
     newId: idAt("data.order_id", "data.id"),
     remove: (id) => ["POST", "/user/order/manage", { action: "delete", order_id: id, ...NO_AUTOMATION }],
-    prepare(f) {
-      const stage = str2(f.stage || "draft").toLowerCase();
+    prepare(f, { notes }) {
+      dropKeys(f, ["order_id", "id", "_id"], notes, "the server sets it.");
+      dropKeys(f, OWNER_KEYS, notes, NOT_YOURS);
+      const stage = word(f, "stage") || "draft";
       if (!["draft", "open"].includes(stage)) {
         refuse(`stage "${stage}" is not allowed in sample data: later stages book commissions, raise an invoice or add installed-base records. Use draft or open.`);
       }
@@ -44816,7 +44855,9 @@ var ENTITIES = {
       if (sandbox.invoicingSystem === "stripe") {
         refuse("This sandbox sends invoices through Stripe, so every new invoice is also made in Stripe. Switch invoicing off Stripe to add sample invoices.", "STRIPE_SIDE_EFFECT");
       }
-      const stage = str2(f.stage || "draft").toLowerCase();
+      dropKeys(f, ["invoice_id", "id", "_id"], notes, "the server sets it.");
+      dropKeys(f, OWNER_KEYS, notes, NOT_YOURS);
+      const stage = word(f, "stage") || "draft";
       if (stage !== "draft") {
         refuse(`stage "${stage}" is not allowed in sample data: an invoice past draft posts to the books. Use draft.`);
       }
@@ -44838,12 +44879,13 @@ var ENTITIES = {
     newId: idAt("data.bill_id", "data.id"),
     remove: (id) => ["POST", "/user/bill/manage", { action: "delete", bill_id: id }],
     prepare(f, { notes }) {
-      const stage = str2(f.stage || "draft").toLowerCase();
+      const stage = word(f, "stage") || "draft";
       if (stage !== "draft") refuse(`stage "${stage}" is not allowed in sample data: a bill past draft posts to the books. Use draft.`);
       f.stage = "draft";
       f.books_accounting_status = "not_required";
       notes.add('Bills are kept out of the books (books_accounting_status "not_required").');
-      dropKeys(f, ["bill_id"], notes, "the server sets it.");
+      dropKeys(f, ["bill_id", "id", "_id"], notes, "the server sets it.");
+      dropKeys(f, OWNER_KEYS, notes, NOT_YOURS);
       if (!f.account_id) refuse("A bill needs account_id: the vendor account.");
     }
   },
@@ -44854,17 +44896,24 @@ var ENTITIES = {
     newId: idAt("data.payment_id", "data.id"),
     remove: (id) => ["POST", "/user/payment/manage", { action: "delete", payment_id: id }],
     prepare(f, { notes }) {
-      const type = str2(f.payment_type || "customer_receipt");
+      dropKeys(f, ["payment_id", "id", "_id"], notes, "the server sets it.");
+      dropKeys(f, OWNER_KEYS, notes, NOT_YOURS);
+      const type = word(f, "payment_type") || "customer_receipt";
       if (type.startsWith("vendor_")) {
         refuse("Sample payments must be customer payments. A vendor payment goes to QuickBooks when the company is connected, and no setting stops it.", "QUICKBOOKS_SIDE_EFFECT");
       }
-      for (const a of Array.isArray(f.applied_to_list) ? f.applied_to_list : []) {
-        if (isObj(a) && a.document_type !== "invoice") {
+      if (!["customer_receipt", "customer_refund", "customer_prepayment"].includes(type)) {
+        refuse("payment_type must be customer_receipt, customer_refund or customer_prepayment.");
+      }
+      const applied = f.applied_to_list ?? [];
+      if (!Array.isArray(applied) || !applied.every(isObj)) refuse('applied_to_list must be a list, for example [{"document_type": "invoice", "document_id": "..."}].');
+      for (const a of applied) {
+        if (word(a, "document_type") !== "invoice") {
           refuse("Sample payments may be applied to invoices only. A payment applied to a bill is sent to QuickBooks.", "QUICKBOOKS_SIDE_EFFECT");
         }
       }
       f.payment_type = type;
-      if (f.status && f.status !== "pending") notes.add(`status "${f.status}" was changed to "pending": a completed payment posts to the books.`);
+      if (word(f, "status") && f.status !== "pending") notes.add(`status "${f.status}" was changed to "pending": a completed payment posts to the books.`);
       f.status = "pending";
       f.books_accounting_status = "not_required";
       if (!(Number(f.amount) > 0)) refuse("A payment needs an amount above 0.");
@@ -44956,6 +45005,14 @@ function saveManifest(path, data) {
   writeFileSync3(tmp, JSON.stringify(data, null, 2) + "\n");
   renameSync(tmp, path);
 }
+var queues = /* @__PURE__ */ new Map();
+function oneAtATime(projectDir, run2) {
+  const key = resolve(str2(projectDir));
+  const next = (queues.get(key) ?? Promise.resolve()).then(run2);
+  queues.set(key, next.catch(() => {
+  }));
+  return next;
+}
 function resolveRefs2(value, refs) {
   if (typeof value === "string") {
     const m = REF.exec(value);
@@ -44968,6 +45025,9 @@ function resolveRefs2(value, refs) {
   return value;
 }
 async function sandboxWrite(a, { session = currentSession(), call = ambivo } = {}) {
+  return oneAtATime(a?.project_dir, () => writeSamples(a, { session, call }));
+}
+async function writeSamples(a, { session, call }) {
   const { project_dir: projectDir, app_key: appKey, entity, collection_id: collectionId } = a ?? {};
   const action = a?.action ?? "create";
   const records = a?.records;
@@ -45027,6 +45087,13 @@ async function sandboxWrite(a, { session = currentSession(), call = ambivo } = {
   manifest.version = 1;
   manifest.tenant_id ||= sandbox.tenantId;
   manifest.partner_key ||= sandbox.partnerKey;
+  if (action === "delete") {
+    const whyKeep = keepReason(live, call, session);
+    for (const step of plan) {
+      const why = await whyKeep({ entity, id: step.id });
+      if (why) refuse(`${entity} ${step.id} was not deleted, nor any other record in this call: ${why}.`, "LINKED_RECORDS");
+    }
+  }
   let marker = def.marker;
   if (entity === "custom" && action === "create") marker = await customMarker(collectionId, call, session);
   const ctx = { collectionId };
@@ -45130,6 +45197,9 @@ function entityDef(name) {
   return typeof name === "string" && Object.hasOwn(ENTITIES, name) ? ENTITIES[name] : null;
 }
 async function sandboxCleanup(a, { session = currentSession(), call = ambivo } = {}) {
+  return oneAtATime(a?.project_dir, () => cleanupSamples(a, { session, call }));
+}
+async function cleanupSamples(a, { session, call }) {
   const { project_dir: projectDir, app_key: appKey, dry_run: dryRun } = a ?? {};
   if (appKey !== void 0 && !APP_KEY.test(str2(appKey))) refuse("app_key must be the app key.", "BAD_APP_KEY");
   const { path, data: manifest } = readManifest(projectDir);
@@ -45143,10 +45213,18 @@ async function sandboxCleanup(a, { session = currentSession(), call = ambivo } =
   }
   const deleted = [];
   const failed = [];
+  const kept = [];
+  const whyKeep = keepReason(chosen, call, session);
   for (const r of chosen) {
     const def = entityDef(r.entity);
     if (!def) {
       failed.push({ entity: r.entity, id: r.id, error: "not a sample data type" });
+      continue;
+    }
+    const why = await whyKeep(r);
+    if (why) {
+      console.error(`sandbox cleanup kept ${r.entity} ${r.id}: ${why.split(":")[0]}`);
+      kept.push({ entity: r.entity, id: r.id, ...r.ref ? { ref: r.ref } : {}, kept_because: why });
       continue;
     }
     try {
@@ -45164,7 +45242,7 @@ async function sandboxCleanup(a, { session = currentSession(), call = ambivo } =
     manifest.records = manifest.records.filter((x) => !(x.id === r.id && deleted.some((d) => d.id === r.id)));
     saveManifest(path, manifest);
   }
-  return { deleted, failed, left: manifest.records.length, manifest: path };
+  return { deleted, failed, kept, left: manifest.records.length, manifest: path };
 }
 var INSTALL_FILE = join3("src", "install", "app-objects.json");
 var TAGGED_TYPES = ["payment", "bill", "invoice", "order", "task", "opportunity", "lead", "contact", "account", "product"];
@@ -45281,11 +45359,35 @@ async function linkedOutside(r, deleting, look) {
   }
   return outside.length ? `deleting it also deletes records not on this list: ${outside.join("; ")}` : null;
 }
+function keepReason(records, call, session) {
+  const listed = new Set(records.map(keyOf));
+  const look = linkLookup(call, session);
+  const memo3 = /* @__PURE__ */ new Map();
+  const why = async (r) => {
+    const outside = await linkedOutside(r, listed, look);
+    if (outside) return outside;
+    for (const [type, filter] of CASCADES[r.entity] ?? []) {
+      for (const row of (await look(type, filter(r.id))).rows) {
+        const below = await cached2({ entity: type, id: rowId(row, type) });
+        if (below) return `its linked ${type} must stay: ${below}`;
+      }
+    }
+    return null;
+  };
+  const cached2 = (r) => {
+    if (!memo3.has(keyOf(r))) memo3.set(keyOf(r), why(r));
+    return memo3.get(keyOf(r));
+  };
+  return cached2;
+}
 function planFingerprint(tenantId, objects, coreList) {
   const what = { tenant_id: tenantId, custom_objects: objects.map((o) => o.collection_id).sort(), core_records: coreList.map(keyOf).sort() };
   return createHash("sha256").update(JSON.stringify(what)).digest("hex");
 }
 async function sandboxTeardown(a, { session = currentSession(), call = ambivo } = {}) {
+  return oneAtATime(a?.project_dir, () => teardownSamples(a, { session, call }));
+}
+async function teardownSamples(a, { session, call }) {
   const { project_dir: projectDir, expect_fingerprint: expected } = a ?? {};
   const dryRun = a?.dry_run !== false;
   if (expected !== void 0 && (typeof expected !== "string" || !/^[a-f0-9]{64}$/.test(expected))) {
@@ -45503,6 +45605,11 @@ import { join as join4, basename, dirname as dirname2 } from "node:path";
 
 // ../devstudio/web/fingerprint.mjs
 import { createHash as createHash2 } from "node:crypto";
+
+// ../devstudio/web/github.mjs
+var LIMITS = { files: 5e3, fileBytes: 5 << 20, totalBytes: 50 << 20 };
+
+// ../devstudio/web/fingerprint.mjs
 var EXCLUDED_DIRS = ["node_modules", "dist", ".angular", ".git", ".ambivo", "coverage", ".claude", ".idea", ".vscode"];
 var CERTIFICATE_PATH = "src/install/ambivo-certificate.json";
 var sha = (buf) => createHash2("sha256").update(buf).digest("hex");
@@ -45654,8 +45761,8 @@ function appFiles(projectDir) {
         odd.push(`${path} (link)`);
         continue;
       }
-      if (name.includes("\\")) {
-        odd.push(path);
+      if (name.includes("\\") || name.includes("\n")) {
+        odd.push(path.replace(/\n/g, " "));
         continue;
       }
       if (st.isDirectory()) {
@@ -45675,7 +45782,7 @@ function appFiles(projectDir) {
       files.push({ path, content: readFileSync4(join4(projectDir, path)) });
     }
   })("");
-  if (odd.length) throw new AmbivoError(`Remove these before submitting (links, names with a backslash, or .env files in src/): ${odd.slice(0, 5).join(", ")}`, "HIDDEN_FILES");
+  if (odd.length) throw new AmbivoError(`Remove these before submitting (links, names with a backslash or line break, or .env files in src/): ${odd.slice(0, 5).join(", ")}`, "HIDDEN_FILES");
   return files;
 }
 function readReviews(projectDir) {
@@ -45807,6 +45914,9 @@ async function registerApp(projectDir, { app_id, app_name, app_key } = {}, { cal
   } catch {
     throw new AmbivoError("src/install/app-objects.json is not valid JSON. Fix it first.", "BAD_APP_OBJECTS");
   }
+  if (!objects || typeof objects !== "object" || Array.isArray(objects)) {
+    throw new AmbivoError('src/install/app-objects.json must be an object with the list under "objects". Change it, then register.', "BAD_APP_OBJECTS");
+  }
   if (objects.app_id && objects.app_id !== app_id) {
     throw new AmbivoError(`This app is already registered as ${objects.app_id}. An app ID never changes.`, "APP_ALREADY_REGISTERED");
   }
@@ -45824,7 +45934,7 @@ async function registerApp(projectDir, { app_id, app_name, app_key } = {}, { cal
 }
 
 // src/server.mjs
-import { resolve } from "node:path";
+import { resolve as resolve2 } from "node:path";
 var MAX_CHARS = 4e4;
 var GET_ROUTES_THAT_WRITE = ["/user/lead", "/user/contact", "/user/lead/search"];
 function ok(value) {
@@ -45882,7 +45992,7 @@ function buildServer() {
       app_name: external_exports.string().describe("The app name people see"),
       app_key: external_exports.string().optional().describe("Only when the app ID's last part is over 24 characters")
     }
-  }, tool(async ({ project_dir, app_id, app_name, app_key }) => registerApp(resolve(project_dir), { app_id, app_name, app_key })));
+  }, tool(async ({ project_dir, app_id, app_name, app_key }) => registerApp(resolve2(project_dir), { app_id, app_name, app_key })));
   server.registerTool("submit_app", {
     title: "Submit the app for Ambivo's review",
     description: "Send the app to Ambivo's review: a program checks the code, the services it calls and what it shows, an AI reviewer reads it and the app is built. Any problem rejects the version, and the developer gets each problem by email (review_status lists them too). A version that passes every check goes to Ambivo staff, who approve or reject it with a comment. The developer is emailed at each step. An approved version gets an Ambivo certificate; without one, Ambivo will not install the app's custom objects in a client's company. Each version is reviewed once: after any change, raise app_version in src/install/app-objects.json and submit again. Needs src/install/app-objects.json and the unchanged src/ambivo-about/ files. Ask the developer for the app name, who made it and the support email the first time; they are saved in src/install/app-about.json. The signed-in person must be an admin of their company.",
@@ -45892,12 +46002,12 @@ function buildServer() {
       made_by: external_exports.string().optional().describe("Who made the app: the partner company name"),
       support_email: external_exports.string().optional().describe("Where the app's users get support")
     }
-  }, tool(async ({ project_dir, app_name, made_by, support_email }) => submitApp(resolve(project_dir), { app_name, made_by, support_email })));
+  }, tool(async ({ project_dir, app_name, made_by, support_email }) => submitApp(resolve2(project_dir), { app_name, made_by, support_email })));
   server.registerTool("review_status", {
     title: "Where the app's reviews are",
     description: "The status of each version submitted with submit_app: submitted, in_review (stage agent: being checked; stage staff: waiting for Ambivo staff), approved (with its certificate and staff's comment), rejected (with the comment and problems: each problem to fix), withdrawn or failed. Each has a history with the time of every step. When a version is approved and the app's code is still exactly what was reviewed, the certificate is written to src/install/ambivo-certificate.json; then run npx ng build so the About page shows it.",
     inputSchema: { project_dir: external_exports.string().describe("Absolute path of the app folder") }
-  }, tool(async ({ project_dir }) => reviewStatus(resolve(project_dir))));
+  }, tool(async ({ project_dir }) => reviewStatus(resolve2(project_dir))));
   server.registerTool("withdraw_app", {
     title: "Withdraw a version from Ambivo's review",
     description: "Take back a version sent with submit_app, before Ambivo staff decide. Without review_id, the latest one. Ambivo's reviewers and the developer are emailed. Ask the developer first; give their reason if they gave one.",
@@ -45906,7 +46016,7 @@ function buildServer() {
       review_id: external_exports.string().optional().describe("The review to withdraw, from review_status"),
       reason: external_exports.string().optional().describe("Why, in the developer's words")
     }
-  }, tool(async ({ project_dir, review_id, reason }) => withdrawApp(resolve(project_dir), { review_id, reason })));
+  }, tool(async ({ project_dir, review_id, reason }) => withdrawApp(resolve2(project_dir), { review_id, reason })));
   server.registerTool("whoami", {
     title: "Who the session belongs to",
     description: "The signed-in Ambivo user: name, email, tenant, whether they are an admin, and their module access. Check this before reading data, so you know which tenant you are looking at.",
@@ -45959,11 +46069,11 @@ function buildServer() {
       params: external_exports.record(external_exports.string(), external_exports.unknown()).optional().describe("Query parameters; objects are sent as JSON")
     }
   }, tool(async ({ path, params }) => {
-    const clean = "/" + path.replace(/^\/+/, "").split("?")[0];
-    if (GET_ROUTES_THAT_WRITE.includes(clean)) {
+    const { path: clean, route } = plainPath(path);
+    if (GET_ROUTES_THAT_WRITE.includes(route.replace(/\/{2,}/g, "/").replace(/(.)\/$/, "$1"))) {
       throw new AmbivoError(`${clean} can change the record it returns, so this tool does not call it. Use entity_data instead.`, "GET_THAT_WRITES");
     }
-    const match = await matchGet(clean);
+    const match = await matchGet(route);
     if (!match) throw new AmbivoError(`No documented GET operation matches ${clean}. Use find_operation.`, "UNDOCUMENTED");
     if (isDeprecated(match.op)) throw new AmbivoError(`GET ${match.template} is retired. Its description names the replacement.`, "DEPRECATED");
     if (match.server && !match.server.includes("ingress.ambivo.com")) {
@@ -45990,7 +46100,7 @@ function buildServer() {
   }, tool((a) => sandboxWrite(a)));
   server.registerTool("sandbox_cleanup", {
     title: "Remove the sample records",
-    description: "Delete every sample record listed in <project_dir>/.ambivo/sample-data.json, children before parents. Deletes only those ids, only in a partner sandbox. dry_run lists what would go.",
+    description: "Delete every sample record listed in <project_dir>/.ambivo/sample-data.json, children before parents. Deletes only those ids, only in a partner sandbox. dry_run lists what would go. A record is kept when deleting it would also delete a record not on the list.",
     inputSchema: {
       project_dir: external_exports.string().describe("Absolute path of the app folder"),
       app_key: external_exports.string().optional().describe("Only the records of this app"),
@@ -46019,7 +46129,7 @@ async function main() {
     if (rest.includes("--yes") && expect === void 0) {
       throw new AmbivoError("Run the teardown without --yes first. Then add --expect=<fingerprint> with the fingerprint it printed.", "NEEDS_FINGERPRINT");
     }
-    const out = await sandboxTeardown({ project_dir: resolve(dir), dry_run: !rest.includes("--yes"), ...expect !== void 0 ? { expect_fingerprint: expect } : {} });
+    const out = await sandboxTeardown({ project_dir: resolve2(dir), dry_run: !rest.includes("--yes"), ...expect !== void 0 ? { expect_fingerprint: expect } : {} });
     process.stdout.write(`${JSON.stringify(out, null, 2)}
 `);
     return;

@@ -64,6 +64,10 @@ export function modelFromObjects(text) {
 }
 
 const cellText = (c) => c.replace(/`/g, '').trim();
+// "a / b" -> ["a", "b"], and "array of strings" -> "array". Written without patterns that start with
+// spaces: a long run of spaces in the document must stay quick.
+const slashList = (c) => cellText(c ?? '').split('/').map((x) => x.trim());
+const beforeOf = (t) => { const i = t.search(/\sof\s/); return i < 0 ? t : t.slice(0, i).trimEnd(); };
 const splitRow = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
 
 /**
@@ -73,41 +77,46 @@ const splitRow = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').spl
  */
 export function modelFromDoc(md) {
   const objects = [];
-  let cur = null, header = null;
+  let cur = null, header = null, cols = null, byName = null;
   for (const raw of String(md).split('\n')) {
     const line = raw.trim();
     const h = /^#{2,4}\s.*?`([a-z][a-z0-9_]*)`/.exec(line);
     if (h) {
       cur = { id: h[1], name: line.replace(/^#+\s*(\d+\.\s*)?/, '').replace(/`[^`]*`:?\s*/, '').trim() || h[1], fields: [] };
-      objects.push(cur); header = null; continue;
+      objects.push(cur); header = null; byName = new Map(); continue;
     }
     if (/^#{1,4}\s/.test(line)) { cur = null; header = null; continue; }
     if (!cur || !line.startsWith('|')) { header = null; continue; }
     const cells = splitRow(line);
     if (cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
-    if (!header) { header = cells.map((c) => cellText(c).toLowerCase()); continue; }
-    const col = (...names) => header.findIndex((x) => names.includes(x));
-    const fi = col('field'), ti = col('type'), ri = col('r', 'required', 'req'), li = col('links to', 'link', 'links'),
-      tgt = col('target', 'target object'), od = col('on_delete', 'on delete');
+    if (!header) {
+      // The columns are found once a table: a very wide header must not be searched again for every row.
+      header = cells.map((c) => cellText(c).toLowerCase());
+      const col = (...names) => header.findIndex((x) => names.includes(x));
+      cols = { fi: col('field'), ti: col('type'), ri: col('r', 'required', 'req'), li: col('links to', 'link', 'links'),
+        tgt: col('target', 'target object'), od: col('on_delete', 'on delete') };
+      continue;
+    }
+    const { fi, ti, ri, li, tgt, od } = cols;
     if (fi < 0) continue;
-    const names = cellText(cells[fi] ?? '').split(/\s*\/\s*/).filter((n) => /^[a-z][a-z0-9_]*$/.test(n));
+    const names = slashList(cells[fi]).filter((n) => /^[a-z][a-z0-9_]*$/.test(n));
     if (!names.length) continue;
     if (tgt >= 0) {
       // A links table: set the link on fields the field table already listed (or add them).
       const to = cellText(cells[tgt] ?? ''), rule = cellText(cells[od] ?? '').toLowerCase();
       for (const n of names) {
-        let f = cur.fields.find((x) => x.name === n);
-        if (!f) { f = { name: n, type: 'string', required: false, link: null, core: null }; cur.fields.push(f); }
+        let f = byName.get(n);
+        if (!f) { f = { name: n, type: 'string', required: false, link: null, core: null }; cur.fields.push(f); byName.set(n, f); }
         if (/^[a-z][a-z0-9_]*$/.test(to)) { f.link = { to, rule: RULES.has(rule) ? rule : 'none' }; f.core = null; }
       }
       continue;
     }
     if (ti < 0) continue;
-    const types = cellText(cells[ti] ?? '').split(/\s*\/\s*/);
+    const types = slashList(cells[ti]);
     const req = ri >= 0 && /^(r|yes|y|required)$/i.test(cellText(cells[ri] ?? ''));
     const linkText = li >= 0 ? cellText(cells[li] ?? '') : '';
     names.forEach((n, i) => {
-      const type = (types[i] ?? types[0] ?? '').replace(/\s+of\s+.*/, '') || 'string';
+      const type = beforeOf(types[i] ?? types[0] ?? '') || 'string';
       let link = null, core = null, guessed = false;
       const m = /^([a-z][a-z0-9_]*)\s*\((restrict|cascade|nullify|none)\)/.exec(linkText);
       if (m) link = { to: m[1], rule: m[2] };
@@ -116,7 +125,9 @@ export function modelFromDoc(md) {
         if (w) core = CORE_WORDS.find(([word]) => w[1].toLowerCase().startsWith(word))?.[1] ?? null;
         if (!core && li < 0) { core = coreOf(n); guessed = !!core; }
       }
-      cur.fields.push({ name: n, type, required: req, link, core, ...(guessed ? { guessed } : {}) });
+      const field = { name: n, type, required: req, link, core, ...(guessed ? { guessed } : {}) };
+      cur.fields.push(field);
+      if (!byName.has(n)) byName.set(n, field);
     });
   }
   return objects.filter((o) => o.fields.length);

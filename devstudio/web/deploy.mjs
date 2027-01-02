@@ -30,6 +30,7 @@
 // Keystores (encrypted): the admin's session between sign-in and install, and the emailed-code step,
 // both keyed by the link hash and removed after the install or on cancel.
 import { createHash, randomBytes } from 'node:crypto';
+import { oneByOne } from './onebyone.mjs';
 import { startSignIn, finishSignIn, signOut as ambivoSignOut } from './ambivo-signin.mjs';
 import { jobsFromFile, secretProblem, coreCall } from './appjobs.mjs';
 import { isExpired, expiredText, notTakenText } from './expiry.mjs';
@@ -43,6 +44,8 @@ const INSTALL_DIR = '/work/app/src/install';
 
 export const SECRET_RE = /^[A-Za-z0-9_-]{43}$/;
 export const hashOf = (secret) => createHash('sha256').update(String(secret)).digest('hex');
+/** Installing for longer than this means the server stopped part way, so the link opens again. */
+const STALE_INSTALL_MS = 30 * 60 * 1000;
 const linkKey = (hash) => `deploylinks/${hash}.json`;
 const triesKey = (hash) => `ratelimit/deploy-sign-in/${hash}.json`;
 
@@ -208,16 +211,19 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     return { hash, ...got, expiresOn: project?.expiresOn || null };
   }
 
-  async function info(secret) {
+  // `visit` is a random value in the admin's own browser. Whoever else holds the link does not have it,
+  // so they cannot see or use the session that admin signed in with.
+  async function info(secret, visit) {
     const l = await openLink(secret);
     if (l.error) return l.error;
-    const s = await sessionInfo(l.hash);
+    const s = await sessionInfo(l.hash, visit);
     return [200, { appName: l.rec.appName, appVersion: l.rec.appVersion, objects: l.rec.objects, partner: l.rec.ownerLogin,
       jobs: l.rec.jobs ?? [], secrets: l.rec.secrets ?? [], services: l.rec.services ?? [],
       exp: l.rec.exp, status: l.rec.status, expiresOn: l.expiresOn, ...(s ? { signedIn: s } : {}) }];
   }
 
-  async function tryOnce(hash) {
+  const tryOnce = (hash) => oneByOne(triesKey(hash), () => countTry(hash));
+  async function countTry(hash) {
     const now = Date.now();
     const got = await readJson(triesKey(hash));
     const recent = (Array.isArray(got?.rec?.tries) ? got.rec.tries : []).filter((t) => typeof t === 'number' && now - t < TRY_WINDOW_MS);
@@ -227,7 +233,7 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     return 0;
   }
 
-  async function signIn(secret, body) {
+  async function signIn(secret, body, visit) {
     const l = await openLink(secret);
     if (l.error) return l.error;
     const email = String(body.email ?? '').trim();
@@ -242,19 +248,20 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
       step = await startSignIn({ apiUrl: config.ambivoApi, email, password, deviceId: `devstudio-deploy-${l.hash.slice(0, 16)}`, os: 'web', fetchImpl });
     } catch (err) { return failure(err); }
     if (step.challenge) {
-      await pending.save(l.hash, JSON.stringify({ challenge: step.challenge, email }), { exp: Date.now() + CODE_MS });
+      await pending.save(l.hash, JSON.stringify({ challenge: step.challenge, email, visit: hashOf(visit) }), { exp: Date.now() + CODE_MS });
       return [200, { needCode: true, destination: step.challenge.destination }];
     }
-    return keep(l, step.session);
+    return keep(l, step.session, visit);
   }
 
-  async function verify(secret, body) {
+  async function verify(secret, body, visit) {
     const l = await openLink(secret);
     if (l.error) return l.error;
     const meta = await pending.info(l.hash);
     if (!meta || !(meta.exp > Date.now())) { await pending.remove(l.hash); return [400, { error: 'Sign in again to get a new code.', restart: true }]; }
     let p;
     try { p = JSON.parse(await pending.get(l.hash)); } catch { await pending.remove(l.hash); return [400, { error: 'Sign in again to get a new code.', restart: true }]; }
+    if (p.visit !== hashOf(visit)) return [400, { error: 'Sign in again to get a new code.', restart: true }];
     const code = String(body.code ?? '').replace(/\s+/g, '');
     if (!/^\d{4,8}$/.test(code)) return [400, { error: 'Enter the code from the email. It has 6 digits.' }];
     let step;
@@ -266,7 +273,7 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
       return [st, err.code === 'INVALID_MFA_CODE' ? out : { ...out, restart: true }];
     }
     await pending.remove(l.hash);
-    return keep(l, step.session);
+    return keep(l, step.session, visit);
   }
 
   function failure(err) {
@@ -278,7 +285,7 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
   const end = (s) => ambivoSignOut({ apiUrl: s.apiUrl, token: s.token, connectionId: s.connectionId, fetchImpl }).catch(() => {});
 
   /** The three checks. A session that fails one is ended at Ambivo at once and never stored. */
-  async function keep(l, session) {
+  async function keep(l, session, visit) {
     const company = session.tenantName || 'This company';
     if (session.sandbox) {
       await end(session);
@@ -303,17 +310,26 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
       return [403, { error: `${company} is not on the Pro plan. Apps from development partners can be installed only in a company on Pro.`, notPro: true }];
     }
     const until = Math.min(Date.now() + DEPLOY_SESSION_MS, session.expiresAt * 1000, l.rec.exp);
+    await forgetSession(l.hash);   // an earlier sign-in on this link ends at Ambivo
     await sessions.save(l.hash,
-      JSON.stringify({ token: session.token, apiUrl: session.apiUrl, connectionId: session.connectionId, tenantId: session.tenantId }),
+      JSON.stringify({ token: session.token, apiUrl: session.apiUrl, connectionId: session.connectionId, tenantId: session.tenantId, visit: hashOf(visit) }),
       { email: session.email, tenantName: session.tenantName, until });
     log(`deploy ${l.hash.slice(0, 16)}: ${session.email} of ${session.tenantName} signed in and passed the checks`);
     return [200, { ready: true, company: session.tenantName, email: session.email, until }];
   }
 
-  async function sessionInfo(hash) {
+  /** The stored session when this browser signed it in, else null. */
+  async function sessionOf(hash, visit) {
+    if (!visit || !(await sessions.info(hash))) return null;
+    try { const s = JSON.parse(await sessions.get(hash)); return s.visit === hashOf(visit) ? s : null; }
+    catch (err) { log(`deploy ${hash.slice(0, 16)}: reading the session: ${err.message}`); return null; }
+  }
+
+  async function sessionInfo(hash, visit) {
     const meta = await sessions.info(hash);
     if (!meta) return null;
     if (!(meta.until > Date.now())) { await forgetSession(hash); return null; }
+    if (!(await sessionOf(hash, visit))) return null;
     return { email: meta.email, company: meta.tenantName, until: meta.until };
   }
 
@@ -324,14 +340,15 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
     await sessions.remove(hash);
   }
 
-  async function cancel(secret) {
+  async function cancel(secret, visit) {
     if (!SECRET_RE.test(String(secret))) return [404, { error: 'This link does not work.' }];
-    await forgetSession(hashOf(secret));
+    const hash = hashOf(secret);
+    if (await sessionOf(hash, visit)) await forgetSession(hash);
     return [200, { signedOut: true }];
   }
 
   /** Run the frozen install step once with the admin's session, then end the session. */
-  async function install(secret, body = {}) {
+  async function install(secret, body = {}, visit) {
     const l = await openLink(secret);
     if (l.error) return l.error;
     // Each secret the jobs need, typed by the admin. Checked before anything runs; held only for this request.
@@ -341,11 +358,12 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
       const problem = secretProblem(s.name, given[s.name], s.host);
       if (problem) return [400, { error: problem === `Enter the value for ${s.name}.` ? `Enter the ${s.label || s.name}.` : problem }];
     }
-    if (l.rec.status !== 'open') return [409, { error: 'The app is being installed right now. Wait for it to finish.' }];
+    const stale = l.rec.status === 'installing' && Date.now() - (l.rec.started || 0) > STALE_INSTALL_MS;
+    if (l.rec.status !== 'open' && !stale) return [409, { error: 'The app is being installed right now. Wait for it to finish.' }];
     const meta = await sessions.info(l.hash);
     if (!meta || !(meta.until > Date.now())) return [401, { error: 'Sign in again to install.', restart: true }];
-    let s;
-    try { s = JSON.parse(await sessions.get(l.hash)); } catch { return [401, { error: 'Sign in again to install.', restart: true }]; }
+    const s = await sessionOf(l.hash, visit);
+    if (!s) return [401, { error: 'Sign in again to install.', restart: true }];
     const id = l.rec.projectId;
     if (!(await app.getProject(id))) return [410, { error: 'This app was deleted in Dev Studio. Ask the partner for a new link.' }];
     if (app.isBusy(id)) return [409, { error: 'The partner is changing the app right now. Try again in a few minutes.' }];
@@ -378,6 +396,10 @@ export function createDeploy({ stateObjects, sessions, pending, config, fetchImp
           ? { code: 1, out: '', err: 'Error: This link was made before installs ran from the reviewed copy. Ask the partner for a new link.' }
           : await app.runReviewed(l.rec.codeSha256, l.hash.slice(0, 16), ['node', '/work/app/src/install/install.mjs', '--tenant', String(s.tenantId || '')], env,
             { certificate: l.rec.certificate });
+    } catch (err) {
+      // Dev Studio's own failure. The record below reopens the link.
+      log(`project ${id}: deploy ${l.hash.slice(0, 16)} could not run: ${err.message}`);
+      r = { code: 1, out: '', err: 'Error: Dev Studio could not run the install step. Try again in a few minutes.' };
     } finally {
       app.setBusy(id, false);
       await forgetSession(l.hash);

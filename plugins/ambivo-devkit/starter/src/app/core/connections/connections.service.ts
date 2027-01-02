@@ -2,6 +2,7 @@
 import { inject, Injectable } from '@angular/core';
 import { Observable, of, throwError } from 'rxjs';
 import { catchError, map, switchMap } from 'rxjs/operators';
+import { AppError } from '../api/api-error';
 import { ApiService, toParams } from '../api/api.service';
 
 /**
@@ -91,6 +92,16 @@ interface Calendar {
 
 const RECONNECT_CODES = ['PLEASE_RECONNECT_YOUR_CALENDAR_ACCOUNT', 'PLEASE_REAUTHORIZE_YOUR_CALENDAR_ACCOUNT'];
 const NO_CALENDAR_CODE = 'NO_CALENDAR_FOUND_PLEASE_CONNECT_YOUR_CALENDAR_ACCOUNT';
+const MAILBOX_UNKNOWN = 'Your email could not be checked. Try again.';
+
+/** Turn a calendar refusal into words for the person. Anything else passes through. */
+const calendarRefusal = (notConnected: string) => (e: { code?: unknown }) => {
+  // The reconnect code arrives with an address after it.
+  const code = String(e?.code ?? '').split(' ')[0];
+  if (code === NO_CALENDAR_CODE) return throwError(() => new AppError(notConnected));
+  if (RECONNECT_CODES.includes(code)) return throwError(() => new AppError('Connect your calendar again in Ambivo.'));
+  return throwError(() => e);
+};
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -122,8 +133,18 @@ const header = (headers: Record<string, unknown> | undefined, name: string): str
   return (Array.isArray(value) ? value.join(', ') : String(value ?? '')).trim();
 };
 
-const imapDay = (d: Date): string =>
-  `${d.getDate()}-${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]}-${d.getFullYear()}`;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+const imapDay = (d: Date): string => `${d.getDate()}-${MONTHS[d.getMonth()]}-${d.getFullYear()}`;
+
+const two = (n: number): string => String(n).padStart(2, '0');
+
+/**
+ * The time on the person's clock, as the Ambivo web app sends it (`dd-MMM-yyyy hh:m a`).
+ * Ambivo reads it in `time_zone` and ignores any offset, so never send UTC here.
+ */
+const localTime = (d: Date): string =>
+  `${two(d.getDate())}-${MONTHS[d.getMonth()]}-${d.getFullYear()} ${two(d.getHours() % 12 || 12)}:${d.getMinutes()} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
 
 export interface NewEvent {
   title: string;
@@ -274,53 +295,63 @@ export class ConnectionsService {
           }
           return [...events.values()].sort((a, b) => a.start.getTime() - b.start.getTime());
         }),
-        catchError((e) => {
-          // The reconnect code arrives with an address after it.
-          const code = String(e?.code ?? '').split(' ')[0];
-          if (code === NO_CALENDAR_CODE) {
-            return throwError(() => new Error('Connect your calendar in Ambivo to see it here.'));
-          }
-          if (RECONNECT_CODES.includes(code)) {
-            return throwError(() => new Error('Connect your calendar again in Ambivo.'));
-          }
-          return throwError(() => e);
-        }),
+        catchError(calendarRefusal('Connect your calendar in Ambivo to see it here.')),
       );
   }
 
   /**
    * Times the signed-in person's default calendar is free, for showing what can be booked.
-   * Ambivo allows 10 of these a minute, so ask when the screen opens or the person changes the dates.
+   * Working hours and days are read on the person's own clock.
+   * It fails when the company time zone is UTC or not set, because Ambivo cannot check busy times then.
    */
   freeTimes(request: FreeTimesRequest): Observable<FreeTime[]> {
     const minutes = request.minutes ?? 30;
     const days = request.days ?? [0, 1, 2, 3, 4];
-    const hours = request.hours ?? [9, 17];
+    const [open, close] = request.hours ?? [9, 17];
+    // Ambivo counts times from the start it is given, so start at midnight to get round times.
+    const midnight = new Date(request.from);
+    midnight.setHours(0, 0, 0, 0);
+    const fits = ({ start, end }: FreeTime): boolean => {
+      const at = start.getHours() * 60 + start.getMinutes();
+      return (
+        start >= request.from &&
+        end <= request.to &&
+        days.includes((start.getDay() + 6) % 7) &&
+        at >= open * 60 &&
+        at + minutes <= close * 60
+      );
+    };
     return this.api.post<{ calendars?: Calendar[] }>({ endpoint: 'user/calendar/list', body: {} }).pipe(
       switchMap((r) => {
         const calendar = r.calendars?.find((c) => c.is_default) ?? r.calendars?.[0];
-        if (!calendar) return throwError(() => new Error('Connect your calendar in Ambivo to see free times.'));
-        return this.api.post<{ interval_slot_list?: number[] }>({
-          endpoint: 'public/user/calendar/freeslots',
-          // A form body: a calendar id is often an email address, and addresses end up in logs.
-          body: toParams({
-            calendarId: calendar.calendarID,
-            userid: calendar.userid,
-            startDateTime: request.from.toISOString(),
-            endDateTime: request.to.toISOString(),
-            delta_mins: minutes,
-            use_client_time_zone: true,
-            time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            op_hours_list: [0, 1, 2, 3, 4, 5, 6].map((day) => [days.includes(day) ? hours : [0, 0]]),
-          }),
-        });
+        if (!calendar) return throwError(() => new AppError('Connect your calendar in Ambivo to see free times.'));
+        return this.api
+          .post<{ interval_slot_list?: number[]; use_client_time_zone?: boolean }>({
+            endpoint: 'user/calendar/events',
+            // A form body: a calendar id is often an email address, and addresses end up in logs.
+            body: toParams({
+              get_free_slots: 'true',
+              calendarId: calendar.calendarID,
+              startDateTime: midnight.toISOString(),
+              endDateTime: request.to.toISOString(),
+              delta_mins: minutes,
+              use_client_time_zone: 'true',
+              // Ask for the whole day. Ambivo would read working hours on the company's clock.
+              working_hour_start: '0',
+              working_hour_end: '0',
+            }),
+          })
+          .pipe(catchError(calendarRefusal('Connect your calendar in Ambivo to see free times.')));
       }),
-      map((r) =>
-        (r.interval_slot_list ?? []).map((seconds) => ({
-          start: new Date(seconds * 1000),
-          end: new Date((seconds + minutes * 60) * 1000),
-        })),
-      ),
+      map((r) => {
+        // Without this flag Ambivo offers booked times as free.
+        if (r.use_client_time_zone !== true) {
+          throw new AppError('Free times need your company time zone. Ask your admin to set it.');
+        }
+        return (r.interval_slot_list ?? [])
+          .map((seconds) => ({ start: new Date(seconds * 1000), end: new Date((seconds + minutes * 60) * 1000) }))
+          .filter(fits);
+      }),
     );
   }
 
@@ -333,8 +364,9 @@ export class ConnectionsService {
     since.setDate(since.getDate() - days);
     return this.api.get<Status>({ endpoint: 'user/connections/status' }).pipe(
       switchMap((s) => {
-        const from = s.mailboxes?.find((m) => m.own && !m.reconnect_needed)?.email;
-        if (!from) return throwError(() => new Error('Connect your email in Ambivo to see it here.'));
+        if (!s.mailboxes) return throwError(() => new AppError(MAILBOX_UNKNOWN));
+        const from = s.mailboxes.find((m) => m.own && !m.reconnect_needed)?.email;
+        if (!from) return throwError(() => new AppError('Connect your email in Ambivo to see it here.'));
         const mailbox = { authorized_mailbox: from, folder: 'INBOX' };
         return this.api
           .post<{ response?: { message_pages?: number[][] } }>({
@@ -374,8 +406,9 @@ export class ConnectionsService {
   sendEmail(email: NewEmail): Observable<void> {
     return this.api.get<Status>({ endpoint: 'user/connections/status' }).pipe(
       switchMap((s) => {
-        const from = s.mailboxes?.find((m) => m.own && !m.reconnect_needed)?.email;
-        if (!from) return throwError(() => new Error('Connect your email in Ambivo to send this.'));
+        if (!s.mailboxes) return throwError(() => new AppError(MAILBOX_UNKNOWN));
+        const from = s.mailboxes.find((m) => m.own && !m.reconnect_needed)?.email;
+        if (!from) return throwError(() => new AppError('Connect your email in Ambivo to send this.'));
         return this.api.post<{ result?: number; msg?: string }>({
           endpoint: 'email/message/send_email',
           body: {
@@ -385,7 +418,10 @@ export class ConnectionsService {
         });
       }),
       map((r) => {
-        if (r.result !== 1) throw new Error(r.msg || 'The email was not sent.');
+        if (r.result !== 1) {
+          console.warn('send_email did not send, result', r.result);
+          throw new AppError('The email was not sent.');
+        }
       }),
     );
   }
@@ -398,8 +434,8 @@ export class ConnectionsService {
         body: {
           event_payload: {
             event_name: event.title,
-            start_date: event.start.toISOString(),
-            end_date: event.end.toISOString(),
+            start_date: localTime(event.start),
+            end_date: localTime(event.end),
             time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             ...(event.description ? { description: event.description } : {}),
             ...(event.location ? { location: event.location } : {}),
@@ -427,7 +463,7 @@ export class ConnectionsService {
       })
       .pipe(
         switchMap((r) =>
-          r.url ? of(r.url) : throwError(() => new Error('The link is not ready yet. Try again in a moment.')),
+          r.url ? of(r.url) : throwError(() => new AppError('The link is not ready yet. Try again in a moment.')),
         ),
       );
   }
@@ -438,7 +474,7 @@ export class ConnectionsService {
    */
   invoicePayment(invoiceId: string): Observable<InvoicePayment> {
     // Without an id Ambivo answers with a list of invoices, and the first one is someone else's bill.
-    if (!invoiceId) return throwError(() => new Error('Invoice not found.'));
+    if (!invoiceId) return throwError(() => new AppError('Invoice not found.'));
     return this.api
       .get<{ data?: { invoices?: InvoiceRow[] } }>({
         endpoint: 'user/invoice/manage',
@@ -446,12 +482,12 @@ export class ConnectionsService {
       })
       .pipe(
         catchError((e) =>
-          throwError(() => (e?.code === 'HTTP_403' ? new Error('You cannot view this invoice. Ask your admin.') : e)),
+          throwError(() => (e?.code === 'HTTP_403' ? new AppError('You cannot view this invoice. Ask your admin.') : e)),
         ),
         switchMap((r) => {
           const invoice = r.data?.invoices?.[0];
           if (!invoice || (invoice.invoice_id ?? invoice.id ?? invoice._id) !== invoiceId) {
-            return throwError(() => new Error('Invoice not found.'));
+            return throwError(() => new AppError('Invoice not found.'));
           }
           const state: InvoicePayment['state'] =
             invoice.stage === 'paid' ? 'paid' : invoice.stage === 'open' ? 'open' : 'closed';

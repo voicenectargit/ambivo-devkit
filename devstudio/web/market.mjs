@@ -37,6 +37,7 @@
 // install, and the emailed-code step. Removed after the install, on cancel, or when a check fails.
 import { createHash, randomBytes } from 'node:crypto';
 import { startSignIn, finishSignIn, signOut as ambivoSignOut, jwtTenant } from './ambivo-signin.mjs';
+import { oneByOne } from './onebyone.mjs';
 import { jobsFromFile, secretProblem, coreCall } from './appjobs.mjs';
 import { isExpired, expiredText, notTakenText } from './expiry.mjs';
 import { objectsFromInstallFile, reachesOutside, approveServices } from './deploy.mjs';
@@ -403,7 +404,8 @@ export function createMarket({ stateObjects, sessions, pending, config, fetchImp
     return { listing: l, meta, projectId: m[1], version: m[2] };
   }
 
-  async function tryOnce(email) {
+  const tryOnce = (email) => oneByOne(triesKey(email), () => countTry(email));
+  async function countTry(email) {
     const now = Date.now();
     const got = await readJson(triesKey(email));
     const recent = (Array.isArray(got?.tries) ? got.tries : []).filter((t) => typeof t === 'number' && now - t < TRY_WINDOW_MS);

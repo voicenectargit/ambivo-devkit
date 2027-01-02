@@ -18,9 +18,14 @@ import { type CalendarEvent } from '../core/connections/connections.service';
           <strong>{{ event.title || untitled }}</strong>
           <span>
             @if (event.allDay) {
-              {{ event.start | date: 'EEE, MMM d' }} · <ng-container i18n>All day</ng-container>
+              {{ event.start | date: 'EEE, MMM d' }}
+              @if (lastDay(event); as last) {
+                – {{ last | date: 'EEE, MMM d' }}
+              }
+              · <ng-container i18n>All day</ng-container>
             } @else {
-              {{ event.start | date: 'EEE, MMM d, h:mm a' }} – {{ event.end | date: 'shortTime' }}
+              {{ event.start | date: 'EEE, MMM d, h:mm a' }} –
+              {{ event.end | date: (lastDay(event) ? 'EEE, MMM d, h:mm a' : 'shortTime') }}
             }
           </span>
           @if (event.location) {
@@ -46,4 +51,11 @@ import { type CalendarEvent } from '../core/connections/connections.service';
 export class EventListComponent {
   readonly events = input.required<CalendarEvent[]>();
   protected untitled = $localize`No title`;
+
+  /** The last day of an event that covers more than one, else null. An all-day event ends the day after. */
+  protected lastDay(event: CalendarEvent): Date | null {
+    const last = new Date(event.end);
+    if (event.allDay) last.setDate(last.getDate() - 1);
+    return last > event.start && last.toDateString() !== event.start.toDateString() ? last : null;
+  }
 }

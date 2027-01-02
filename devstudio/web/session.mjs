@@ -35,10 +35,15 @@ export function parseCookies(header) {
     const i = part.indexOf('=');
     if (i <= 0) continue;
     const k = part.slice(0, i).trim();
-    if (!(k in out)) out[k] = decodeURIComponent(part.slice(i + 1).trim());
+    if (k in out) continue;
+    // A page on a subdomain can set a cookie this host receives. One that does not decode is skipped.
+    try { out[k] = decodeURIComponent(part.slice(i + 1).trim()); } catch { /* skipped */ }
   }
   return out;
 }
+
+/** __Host-: the browser takes it only from this exact host, over HTTPS, so a subdomain cannot plant it. */
+export const hostName = (name, secure) => (secure ? `__Host-${name}` : name);
 
 export function cookie(name, value, { maxAge, domain, secure = true, sameSite = 'Lax', path = '/' } = {}) {
   const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${path}`, 'HttpOnly', `SameSite=${sameSite}`];

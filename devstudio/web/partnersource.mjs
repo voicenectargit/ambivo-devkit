@@ -86,6 +86,10 @@ function ownerLabel(domain) {
   return l.length >= 2 ? l[l.length - 2] : '';
 }
 
+// Endings under a country code that many companies share (co.uk, com.au, me.uk). Never one company's domain.
+const SHARED_ENDINGS = new Set([...SECOND_LEVEL, 'me', 'sch', 'nhs', 'ed', 'ad', 'gr', 'lg', 'res', 'nic', 'firm', 'ind', 'web', 'id']);
+const isSharedEnding = (domain) => { const l = String(domain).split('.'); return l.length < 2 || (l.length === 2 && l[1].length === 2 && SHARED_ENDINGS.has(l[0])); };
+
 /** True for a domain anyone can get an address at (gmail.com, yahoo.co.in, hotmail.fr). */
 export const isFreeMail = (domain) => { const d = String(domain ?? '').toLowerCase(); return FREE_MAIL.has(d) || FREE_MAIL_NAMES.has(ownerLabel(d)); };
 
@@ -223,7 +227,10 @@ export function createPartnerSource({ config, fetchImpl = fetch, objects, lookup
         throw new Error(`${collection} has more than ${maxPages * pageSize} records, more than Dev Studio reads. Ask an engineer to raise the limit.`);
       }
       const j = await get(`custom/object/data?collection_id=${encodeURIComponent(collection)}${f}&page_size=${pageSize}&page_num=${page}`);
-      const list = Array.isArray(j.data_list) ? j.data_list : [];
+      // Ambivo sends data_list with every list, empty or not. Without it the read failed: an empty list
+      // here would remove everyone.
+      const list = j.data_list;
+      if (!Array.isArray(list)) throw new PartnerSourceError(`Ambivo sent no list of ${collection} records.`, 'NO_LIST');
       out.push(...list);
       if (list.length < pageSize) break;
     }
@@ -344,7 +351,8 @@ export function createPartnerSource({ config, fetchImpl = fetch, objects, lookup
     for (const p of partners) {
       const site = websiteDomain(p.website);
       const mine = [...(mailDomains.get(String(p.id)) || [])];
-      if (site && mine.some((d) => d === site || d.endsWith(`.${site}`))) claim(site, p);
+      // A parent of an email domain counts, unless many companies share it (a website of "co.uk").
+      if (site && mine.some((d) => d === site || (d.endsWith(`.${site}`) && !isSharedEnding(site)))) claim(site, p);
     }
     for (const d of shared) { delete domains[d]; problems.push(`More than one active partner uses the email domain ${d}. Dev Studio matches it to none of them.`); }
 

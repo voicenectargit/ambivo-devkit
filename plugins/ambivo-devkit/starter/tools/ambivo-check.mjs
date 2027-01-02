@@ -66,11 +66,11 @@ const RULES = [
     'Use [class.x] / [style.x], not ngClass / ngStyle.'],
   ['legacy-control-flow', 'error', (t) => lines(t, /\*ngIf|\*ngFor|\[ngSwitch\]/),
     'Use @if / @for / @switch.'],
-  ['inject-in-callback', 'warning', (t, f) => (f.endsWith('.ts') ? injectInCallback(t) : []),
+  ['inject-in-callback', 'warning', (t, f) => (/\.[mc]?ts$/.test(f) ? injectInCallback(t) : []),
     'inject() inside a stream or callback throws when it runs. Inject in a class field, then use that field.'],
   ['busy-by-hand', 'error', (t) => lines(t, /\bbusy\.set\(\s*(true|false)\s*\)/),
     'Let indicate(this.busy) own the busy flag (@am/shared/utils/rxjs).'],
-  ['onpush', 'error', (t, f) => (f.endsWith('.ts') && /@Component\(/.test(t) && !/ChangeDetectionStrategy\.OnPush/.test(t) ? [firstLine(t, /@Component\(/)] : []),
+  ['onpush', 'error', (t, f) => (/\.[mc]?ts$/.test(f) && /@Component\(/.test(t) && !/ChangeDetectionStrategy\.OnPush/.test(t) ? [firstLine(t, /@Component\(/)] : []),
     'Every component uses ChangeDetectionStrategy.OnPush.'],
   ['unknown-am-import', 'error', (t) => linesWhere(t, /from\s+['"](@am\/[^'"]+)['"]/g, (m) => !PROVIDED_AM.has(m[1])),
     'This @am import does not exist outside Ambivo. Available: ' + [...PROVIDED_AM].join(', ')],
@@ -84,10 +84,86 @@ const RULES = [
     'Avoid any. Use a real type, or unknown.'],
 ];
 
+// The same scan as ambivo-source.mjs (this file is also copied into apps, so it carries its own).
+// A "/" after one of these starts a regular expression, not a division.
+const BEFORE_REGEX = /(?:^|[(,=:[!&|?{};+\-*%<>~^}]|\b(?:return|typeof|case|in|of|delete|void|throw|new|yield|await))\s*$/;
+
+/**
+ * [{start, end, type}] of the comments ('comment') and string literals ('string') in a file.
+ * kind: 'code' (TypeScript, JavaScript), 'html' (also svg), 'css' or 'scss'.
+ */
+function spans(text, kind = 'code') {
+  const out = [];
+  const add = (start, end, type) => out.push({ start, end, type });
+  if (kind === 'html') {
+    for (const m of text.matchAll(/<!--[\s\S]*?(?:-->|$)/g)) add(m.index, m.index + m[0].length, 'comment');
+    return out;
+  }
+  const templates = [];   // open braces inside each ${ } of a template literal
+  let i = 0, code = '';
+  const template = (from) => {
+    let j = from;
+    for (; j < text.length; j++) {
+      if (text[j] === '\\') j++;
+      else if (text[j] === '`') { add(from, j, 'string'); return j + 1; }
+      else if (text[j] === '$' && text[j + 1] === '{') { add(from, j, 'string'); templates.push(0); return j + 2; }
+    }
+    add(from, text.length, 'string');
+    return text.length;
+  };
+  while (i < text.length) {
+    const c = text[i], d = text[i + 1];
+    if (c === '/' && d === '*') {
+      const e = text.indexOf('*/', i + 2);
+      const end = e < 0 ? text.length : e + 2;
+      add(i, end, 'comment'); i = end; code += ' ';
+    } else if (c === '/' && d === '/' && kind !== 'css' && !(kind === 'scss' && /[(:]\s*$/.test(code))) {
+      const e = text.indexOf('\n', i);
+      const end = e < 0 ? text.length : e;
+      add(i, end, 'comment'); i = end;
+    } else if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
+      add(i + 1, Math.min(j, text.length), 'string'); i = j + 1; code = 'x';
+    } else if (c === '`' && kind === 'code') {
+      i = template(i + 1); code = templates.length ? '(' : 'x';
+    } else if (c === '/' && kind === 'code' && BEFORE_REGEX.test(code) && !/(\+\+|--)\s*$/.test(code)) {
+      let j = i + 1, set = false;
+      for (; j < text.length && text[j] !== '\n'; j++) {
+        if (text[j] === '\\') j++;
+        else if (text[j] === '[') set = true;
+        else if (text[j] === ']') set = false;
+        else if (text[j] === '/' && !set) break;
+      }
+      if (text[j] === '/') { add(i + 1, j, 'string'); i = j + 1; code = 'x'; } else { code += c; i++; }
+    } else {
+      if (templates.length && c === '{') templates[templates.length - 1]++;
+      if (templates.length && c === '}') {
+        if (templates[templates.length - 1] === 0) { templates.pop(); i = template(i + 1); code = templates.length ? '(' : 'x'; continue; }
+        templates[templates.length - 1]--;
+      }
+      code = (code + c).slice(-40); i++;
+    }
+  }
+  return out;
+}
+
+const kindOf = (path) => (/\.(html?|svg)$/i.test(path) ? 'html' : /\.(scss|sass|less)$/i.test(path) ? 'scss' : /\.css$/i.test(path) ? 'css' : 'code');
+/** The text with its comments turned into spaces; lines stay. */
+function uncommented(text, kind = 'code') {
+  const chars = text.split('');
+  for (const s of spans(text, kind)) {
+    if (s.type === 'comment') for (let i = s.start; i < s.end; i++) if (chars[i] !== '\n') chars[i] = ' ';
+  }
+  return chars.join('');
+}
+// The kind of the file being checked, and its lines without comments.
+let checking = { kind: 'code', bare: [] };
+/** Lines that match outside comments. A comment before code on a line does not hide the code. */
 function lines(text, re) {
   const out = [];
   text.split('\n').forEach((l, i) => {
-    if (re.test(l) && !/^\s*(\/\/|\*|\/\*)/.test(l)) out.push(i + 1);
+    if (re.test(l) && re.test(checking.bare[i] ?? l)) out.push(i + 1);
   });
   return out;
 }
@@ -120,8 +196,9 @@ function linesWhere(text, re, keep) {
 }
 
 function checkFile(file) {
-  if (!/\.(ts|html|scss|css)$/.test(file) || /\.spec\.ts$/.test(file)) return [];
+  if (!/\.(ts|mts|cts|html|scss|css)$/.test(file) || /\.spec\.ts$/.test(file)) return [];
   const text = readFileSync(file, 'utf8');
+  checking = { kind: kindOf(file), bare: uncommented(text, kindOf(file)).split('\n') };
   const found = [];
   for (const [id, severity, test, message] of RULES) {
     for (const line of test(text, file)) found.push({ file, line, id, severity, message });
@@ -192,7 +269,7 @@ function checkInstall(root) {
     }
   }
   for (const f of existsSync(join(root, 'src')) ? walk(join(root, 'src')) : []) {
-    if (!/\.(m?js|ts)$/.test(f) || /\.spec\.ts$/.test(f) || f.includes(`${sep}ambivo${sep}`)) continue;
+    if (!/\.([mc]?js|[mc]?ts)$/.test(f) || /\.spec\.ts$/.test(f) || f.includes(`${sep}ambivo${sep}`)) continue;
     const t = readFileSync(f, 'utf8');
     if (GENERATOR.test(t)) {
       add(f, firstLine(t, GENERATOR), 'schema-generator',
@@ -465,8 +542,17 @@ const ABOUT_SOURCE = (() => {
   return existsSync(plugin) ? plugin : "the dev kit's starter (starter/src/ambivo-about/)";
 })();
 const sha256Text = (text) => createHash('sha256').update(text.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
-// Code lines only: comments and import lines do not count as showing the page.
-const codeOnly = (text) => text.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*|import\s)/.test(l)).join('\n');
+// Code only: comments and imports do not count as showing the page.
+const codeOnly = (text, kind = 'code') => uncommented(text, kind)
+  .replace(/<!--[\s\S]*?-->/g, '')
+  .replace(/^[ \t]*import\s[^;'"]*?from\s*['"][^'"\n]*['"];?/gm, '')
+  .replace(/^[ \t]*import\s.*$/gm, '');
+/** codeOnly without the words inside strings, for names that must be used in code. */
+function namesOnly(text) {
+  const chars = codeOnly(text).split('');
+  for (const s of spans(chars.join(''))) if (s.type === 'string') for (let i = s.start; i < s.end; i++) if (chars[i] !== '\n') chars[i] = ' ';
+  return chars.join('');
+}
 
 function checkAbout(root) {
   const out = [];
@@ -484,16 +570,17 @@ function checkAbout(root) {
     try { const d = JSON.parse(readFileSync(certPath, 'utf8')); if (!d || !('certificate' in d)) throw new Error(); }
     catch { add('src/install/ambivo-certificate.json', 1, 'Not valid. Only the certify_app tool writes this file; put back {"certificate": null} and certify again.'); }
   }
-  const read = (rel) => (existsSync(join(root, rel)) ? codeOnly(readFileSync(join(root, rel), 'utf8')) : '');
-  if (!/provideAmbivoAbout\(\)/.test(read('src/app/app.config.ts'))) {
+  const read = (rel) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : '');
+  if (!/provideAmbivoAbout\(\)/.test(namesOnly(read('src/app/app.config.ts')))) {
     add('src/app/app.config.ts', 1, "Call provideAmbivoAbout() (from '../ambivo-about/about') in the providers, after provideRouter.");
   }
   const appFiles = existsSync(join(root, 'src', 'app')) ? walk(join(root, 'src', 'app')).filter((f) => /\.(ts|html)$/.test(f)) : [];
   const signIn = join(root, 'src', 'app', 'sign-in') + sep;
-  if (!appFiles.some((f) => f.startsWith(signIn) && codeOnly(readFileSync(f, 'utf8')).includes('<ambivo-about-link'))) {
+  const shows = (f) => codeOnly(readFileSync(f, 'utf8'), kindOf(f)).includes('<ambivo-about-link');
+  if (!appFiles.some((f) => f.startsWith(signIn) && shows(f))) {
     add('src/app/sign-in/sign-in-layout.component.ts', 1, 'The sign-in page must show <ambivo-about-link /> under the card (import AmbivoAboutLink).');
   }
-  if (!appFiles.some((f) => !f.startsWith(signIn) && /\bABOUT_NAV_ITEM\b|<ambivo-about-link/.test(codeOnly(readFileSync(f, 'utf8'))))) {
+  if (!appFiles.some((f) => !f.startsWith(signIn) && (shows(f) || (f.endsWith('.ts') && /\bABOUT_NAV_ITEM\b/.test(namesOnly(readFileSync(f, 'utf8'))))))) {
     add('src/app/shell/nav.ts', 1, 'Signed-in pages must reach the About page: ABOUT_NAV_ITEM last in NAV_ITEMS, or <ambivo-about-link /> on a page.');
   }
   return out;

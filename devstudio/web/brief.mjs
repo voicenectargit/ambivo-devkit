@@ -49,7 +49,7 @@ export function checkBrief(rawName, buf, have = []) {
   if (!have.some((b) => b.name === name) && have.length >= MAX_FILES) throw new BriefError(`A project can keep ${MAX_FILES} brief files.`);
   if (type === 'pdf' && buf.subarray(0, 5).toString('latin1') !== '%PDF-') throw new BriefError('This file is not a PDF. Save it as a PDF again and send it.');
   if (type === 'docx') {
-    if (buf.readUInt32LE(0) !== 0x04034b50) throw new BriefError('This file is not a Word (DOCX) file. Save it as .docx and send it.');
+    if (buf.length < 4 || buf.readUInt32LE(0) !== 0x04034b50) throw new BriefError('This file is not a Word (DOCX) file. Save it as .docx and send it.');
   }
   if (type === 'md' || type === 'txt') {
     if (buf.includes(0)) throw new BriefError('This file is not plain text.');
@@ -94,7 +94,10 @@ function unzipOne(buf, entry, max) {
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
-  if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+  if (e[0] === '#') {
+    const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+    return code <= 0x10FFFF ? String.fromCodePoint(code) : m;   // not a character: kept as written
+  }
   return ENTITIES[e] ?? m;
 });
 
@@ -107,19 +110,34 @@ export function docxText(buf) {
   if (!entry) throw new BriefError('This file is not a Word (DOCX) file. Save it as .docx and send it.');
   const xml = unzipOne(buf, entry, 50 * 1024 * 1024).toString('utf8');
   // Only the text runs (w:t) count; field codes and other markup are skipped.
-  let body = '';
+  const out = [];
   let inCell = false;
-  for (const m of xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:(?:br|cr)\b[^>]*\/>|<\/w:p>|<\/w:tc>|<\/w:tr>|<w:tc\b/g)) {
+  // Each piece is trimmed and dropped at most once, so many table cells stay quick.
+  const trimEnd = () => {
+    while (out.length) {
+      const t = out[out.length - 1].trimEnd();
+      if (t) { out[out.length - 1] = t; return; }
+      out.pop();
+    }
+  };
+  // Attributes stop at "<" too: a tag that never closes is then read once, not once for every tag after it.
+  for (const m of xml.matchAll(/<w:t(?:\s[^<>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:(?:br|cr)\b[^<>]*\/>|<\/w:p>|<\/w:tc>|<\/w:tr>|<w:tc\b/g)) {
     const tag = m[0];
-    if (m[1] !== undefined && tag.startsWith('<w:t')) body += decode(m[1]);
-    else if (tag === '<w:tab/>') body += '\t';
-    else if (tag.startsWith('<w:br') || tag.startsWith('<w:cr')) body += '\n';
+    if (m[1] !== undefined && tag.startsWith('<w:t')) out.push(decode(m[1]));
+    else if (tag === '<w:tab/>') out.push('\t');
+    else if (tag.startsWith('<w:br') || tag.startsWith('<w:cr')) out.push('\n');
     else if (tag === '<w:tc') inCell = true;
-    else if (tag === '</w:p>') body += inCell ? ' ' : '\n';
-    else if (tag === '</w:tc>') { body = body.trimEnd() + ' | '; inCell = false; }
-    else if (tag === '</w:tr>') body += '\n';
+    else if (tag === '</w:p>') out.push(inCell ? ' ' : '\n');
+    else if (tag === '</w:tc>') { trimEnd(); out.push(' | '); inCell = false; }
+    else if (tag === '</w:tr>') out.push('\n');
   }
-  return body.split('\n').map((l) => l.replace(/\s*\|\s*$/, '').trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  return out.join('').split('\n').map(noEndBar).join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+}
+
+/** A table row without the "|" after its last cell. No pattern here: a long run of spaces must stay quick. */
+function noEndBar(line) {
+  const t = line.trimEnd();
+  return t.endsWith('|') ? t.slice(0, -1).trimEnd() : t;
 }
 
 /** Where the assistant reads a brief file from, and which text copy exists. */

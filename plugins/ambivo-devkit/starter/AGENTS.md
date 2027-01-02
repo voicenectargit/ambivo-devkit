@@ -1294,7 +1294,8 @@ ngOnInit(): void {
   list bookings on their own: say so in the brief, and do not use `user/appointments/manage` for it.
 - `freeTimes` only shows open times. Picking one books nothing. `addEvent` puts it on the person's own
   calendar and invites nobody.
-- `freeTimes` is allowed 10 times a minute. Ask when the screen opens or the dates change, never on a timer.
+- `freeTimes` needs the company time zone set in Ambivo. It fails with its own message when the zone is UTC
+  or not set, so show `errorText`. Ask when the screen opens or the dates change, never on a timer.
 - `recentEmail` reads the inbox of the person's own mailbox and leaves messages unread. Show previews as
   text. Never put email content in `innerHTML`, and never save it in a custom object unless the brief says
   so and the screen tells the person.

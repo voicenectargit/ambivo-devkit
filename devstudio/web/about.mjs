@@ -26,8 +26,82 @@ const SHA_RE = /^[0-9a-f]{64}$/;
 
 export const sha256Text = (text) => createHash('sha256').update(String(text).replace(/\r\n/g, '\n'), 'utf8').digest('hex');
 
-// Code lines only: comments and import lines do not count as showing the page.
-const code = (text) => String(text ?? '').split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*|import\s)/.test(l)).join('\n');
+// The same scan as plugins/ambivo-devkit/scripts/ambivo-source.mjs (Dev Studio's image has no plugins).
+// A "/" after one of these starts a regular expression, not a division.
+const BEFORE_REGEX = /(?:^|[(,=:[!&|?{};+\-*%<>~^}]|\b(?:return|typeof|case|in|of|delete|void|throw|new|yield|await))\s*$/;
+
+/**
+ * [{start, end, type}] of the comments ('comment') and string literals ('string') in a file.
+ * kind: 'code' (TypeScript, JavaScript), 'html' (also svg), 'css' or 'scss'.
+ */
+function spans(text, kind = 'code') {
+  const out = [];
+  const add = (start, end, type) => out.push({ start, end, type });
+  if (kind === 'html') {
+    for (const m of text.matchAll(/<!--[\s\S]*?(?:-->|$)/g)) add(m.index, m.index + m[0].length, 'comment');
+    return out;
+  }
+  const templates = [];   // open braces inside each ${ } of a template literal
+  let i = 0, code = '';
+  const template = (from) => {
+    let j = from;
+    for (; j < text.length; j++) {
+      if (text[j] === '\\') j++;
+      else if (text[j] === '`') { add(from, j, 'string'); return j + 1; }
+      else if (text[j] === '$' && text[j + 1] === '{') { add(from, j, 'string'); templates.push(0); return j + 2; }
+    }
+    add(from, text.length, 'string');
+    return text.length;
+  };
+  while (i < text.length) {
+    const c = text[i], d = text[i + 1];
+    if (c === '/' && d === '*') {
+      const e = text.indexOf('*/', i + 2);
+      const end = e < 0 ? text.length : e + 2;
+      add(i, end, 'comment'); i = end; code += ' ';
+    } else if (c === '/' && d === '/' && kind !== 'css' && !(kind === 'scss' && /[(:]\s*$/.test(code))) {
+      const e = text.indexOf('\n', i);
+      const end = e < 0 ? text.length : e;
+      add(i, end, 'comment'); i = end;
+    } else if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
+      add(i + 1, Math.min(j, text.length), 'string'); i = j + 1; code = 'x';
+    } else if (c === '`' && kind === 'code') {
+      i = template(i + 1); code = templates.length ? '(' : 'x';
+    } else if (c === '/' && kind === 'code' && BEFORE_REGEX.test(code) && !/(\+\+|--)\s*$/.test(code)) {
+      let j = i + 1, set = false;
+      for (; j < text.length && text[j] !== '\n'; j++) {
+        if (text[j] === '\\') j++;
+        else if (text[j] === '[') set = true;
+        else if (text[j] === ']') set = false;
+        else if (text[j] === '/' && !set) break;
+      }
+      if (text[j] === '/') { add(i + 1, j, 'string'); i = j + 1; code = 'x'; } else { code += c; i++; }
+    } else {
+      if (templates.length && c === '{') templates[templates.length - 1]++;
+      if (templates.length && c === '}') {
+        if (templates[templates.length - 1] === 0) { templates.pop(); i = template(i + 1); code = templates.length ? '(' : 'x'; continue; }
+        templates[templates.length - 1]--;
+      }
+      code = (code + c).slice(-40); i++;
+    }
+  }
+  return out;
+}
+
+const blank = (text, kind, type) => {
+  const chars = text.split('');
+  for (const s of spans(text, kind)) if (s.type === type) for (let i = s.start; i < s.end; i++) if (chars[i] !== '\n') chars[i] = ' ';
+  return chars.join('');
+};
+// Code only: comments and imports do not count as showing the page.
+const code = (text, path = '') => blank(String(text ?? ''), /\.html?$/i.test(path) ? 'html' : 'code', 'comment')
+  .replace(/<!--[\s\S]*?-->/g, '')
+  .replace(/^[ \t]*import\s[^;'"]*?from\s*['"][^'"\n]*['"];?/gm, '')
+  .replace(/^[ \t]*import\s.*$/gm, '');
+// Names that must be used in code: words inside strings do not count.
+const names = (text) => blank(code(text), 'code', 'string');
 
 /**
  * What is wrong with the app's About page, as sentences for the partner. Empty when all is well.
@@ -43,29 +117,56 @@ export async function aboutProblems(read, listApp) {
   }
   const cert = await read(CERTIFICATE_FILE);
   if (cert === null) out.push(`${CERTIFICATE_FILE} is missing. Put back the starter's copy, or submit the app for Ambivo's review.`);
-  else if (certificateFrom(cert) === undefined) out.push(`${CERTIFICATE_FILE} is not valid JSON.`);
-  if (!/provideAmbivoAbout\(\)/.test(code(await read('src/app/app.config.ts')))) {
+  else if (certificateFrom(cert) === undefined) {
+    out.push(isJson(cert) ? `${CERTIFICATE_FILE} holds things Ambivo did not write. Put back the starter's copy, then submit the app again.`
+      : `${CERTIFICATE_FILE} is not valid JSON.`);
+  }
+  if (!/provideAmbivoAbout\(\)/.test(names(await read('src/app/app.config.ts')))) {
     out.push('src/app/app.config.ts must call provideAmbivoAbout() in its providers.');
   }
   const files = await listApp();
-  const texts = await Promise.all(files.map(async (f) => [f, code(await read(f))]));
+  const raw = await Promise.all(files.map(async (f) => [f, await read(f)]));
+  const texts = raw.map(([f, t]) => [f, code(t, f)]);
   if (!texts.some(([f, t]) => f.startsWith('src/app/sign-in/') && t.includes('<ambivo-about-link'))) {
     out.push('The sign-in page must show <ambivo-about-link /> (src/app/sign-in/sign-in-layout.component.ts).');
   }
-  if (!texts.some(([f, t]) => !f.startsWith('src/app/sign-in/') && (/\bABOUT_NAV_ITEM\b/.test(t) || t.includes('<ambivo-about-link')))) {
+  const inNav = raw.some(([f, t]) => !f.startsWith('src/app/sign-in/') && f.endsWith('.ts') && /\bABOUT_NAV_ITEM\b/.test(names(t)));
+  if (!inNav && !texts.some(([f, t]) => !f.startsWith('src/app/sign-in/') && t.includes('<ambivo-about-link'))) {
     out.push('Signed-in pages must reach the About page: ABOUT_NAV_ITEM in the left menu (src/app/shell/nav.ts), or <ambivo-about-link /> on a page.');
   }
   return out;
+}
+
+const CERT_KEYS = ['cert_id', 'sha256', 'app_id', 'app_key', 'app_name', 'app_version', 'made_by', 'support_email',
+  'issued_at', 'key_id', 'signature', 'statement'];
+const isJson = (text) => { try { JSON.parse(text); return true; } catch { return false; } };
+const ordered = (v) => (v && typeof v === 'object' && !Array.isArray(v)
+  ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, ordered(v[k])])) : Array.isArray(v) ? v.map(ordered) : v);
+const same = (a, b) => JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
+
+/** True when every value in the certificate file is the one Ambivo holds for it. */
+function asIssued(file, cert) {
+  const st = cert.statement || {};
+  return Object.entries(file).every(([k, v]) => {
+    if (k === 'cert_id' || k === 'sha256') return true;   // Ambivo answered for these two
+    if (k === 'statement') return same(v, st);
+    if (k === 'key_id' || k === 'signature') return same(v, cert[k]);
+    // Checked against the app's own app-objects.json, which the fingerprint covers.
+    if (k === 'app_key' || k === 'app_version') return true;
+    return v === (st[k] ?? '');
+  });
 }
 
 /** The certificate in the file: an object, null when the file holds none, undefined when unreadable. */
 export function certificateFrom(text) {
   let doc;
   try { doc = JSON.parse(text); } catch { return undefined; }
-  if (!doc || typeof doc !== 'object' || !('certificate' in doc)) return undefined;
+  if (!doc || typeof doc !== 'object' || !('certificate' in doc) || Object.keys(doc).length !== 1) return undefined;
   const c = doc.certificate;
   if (c === null) return null;
   if (!c || !CERT_ID_RE.test(String(c.cert_id)) || !SHA_RE.test(String(c.sha256))) return undefined;
+  // The file is outside the code fingerprint, so it holds only what Ambivo writes there.
+  if (Object.keys(c).some((k) => !CERT_KEYS.includes(k))) return undefined;
   return c;
 }
 
@@ -89,6 +190,7 @@ export async function certificateProblem(read, { appKey, appVersion, codeSha256 
   if (r.body.sha256_matches !== true) return `The certificate file does not match Ambivo's record of ${c.cert_id}. Submit the app for Ambivo's review again.`;
   // The code must be exactly what Ambivo reviewed: its fingerprint now, against the one the certificate signs.
   const st = cert.statement || {};
+  if (!asIssued(c, cert)) return `The certificate file was changed after Ambivo wrote it (certificate ${c.cert_id}). Submit the app for review again.`;
   if (!st.review_id || !st.code_sha256) return `Certificate ${c.cert_id} was not issued after a review. Submit the app for Ambivo's review.`;
   if (codeSha256 !== null && st.code_sha256 !== codeSha256) {
     return `The app changed after Ambivo reviewed it (certificate ${c.cert_id}). Raise app_version and submit it for review again.`;

@@ -59,12 +59,22 @@ export function proxyEnv(proxyUrl) {
   ];
 }
 
-export function createDockerDriver({ network = '', proxyUrl = '', docker = 'docker' } = {}) {
+export function createDockerDriver({ network = '', proxyUrl = '', docker = 'docker', log = console.log } = {}) {
   const run = promisify(execFile);
   const serverMode = !!network;
 
   async function exists(kind, name) {
     try { await run(docker, [kind, 'inspect', name]); return true; } catch { return false; }
+  }
+
+  /**
+   * A docker command that takes input. A command that ends before reading it all breaks the pipe: that is
+   * logged here, never left to stop the server. The exit code tells the caller how the command went.
+   */
+  function start(id, args, opts) {
+    const child = spawn(docker, args, opts);
+    child.stdin?.on('error', (err) => log(`project ${id}: the command did not take all its input (${err.code || err.message})`));
+    return child;
   }
 
   /** opts.npmCache: the npm cache volume (default the project's own, ds-<id>-npm; app reviews pass their own). */
@@ -150,7 +160,7 @@ export function createDockerDriver({ network = '', proxyUrl = '', docker = 'dock
     if (workdir) args.push('-w', workdir);
     for (const name of Object.keys(env)) args.push('-e', name);
     args.push(containerName(id), ...argv);
-    return spawn(docker, args, { env: { ...process.env, ...env } });
+    return start(id, args, { env: { ...process.env, ...env } });
   }
 
   /** A short shell command in the container; resolves with { stdout }. */
@@ -165,11 +175,12 @@ export function createDockerDriver({ network = '', proxyUrl = '', docker = 'dock
   /** Write a file into the container (as its dev user), making its folder. The content goes on stdin. */
   function writeFile(id, path, content) {
     return new Promise((resolve, reject) => {
-      const child = spawn(docker, ['exec', '-i', containerName(id), 'sh', '-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', 'sh', path]);
-      let err = '';
+      const child = start(id, ['exec', '-i', containerName(id), 'sh', '-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', 'sh', path]);
+      let err = '', cut = false;
+      child.stdin.on('error', () => { cut = true; });   // not all of it was written, whatever the exit code says
       child.stderr.on('data', (c) => { err += c; });
       child.on('error', reject);
-      child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`writing ${path}: exit ${code} ${err.slice(-200)}`.trim()))));
+      child.on('close', (code) => (code === 0 && !cut ? resolve() : reject(new Error(`writing ${path}: exit ${code} ${err.slice(-200)}`.trim()))));
       child.stdin.end(content);
     });
   }
@@ -214,7 +225,7 @@ export function createDockerDriver({ network = '', proxyUrl = '', docker = 'dock
 
   /** Unpack a tar (write it to stdin) into /work, as the container's dev user. Import uses it. */
   function unpackTar(id) {
-    return spawn(docker, ['exec', '-i', containerName(id), 'tar', '-xf', '-', '-C', '/work', '--no-same-owner']);
+    return start(id, ['exec', '-i', containerName(id), 'tar', '-xf', '-', '-C', '/work', '--no-same-owner']);
   }
 
   /** True when the project's files volume exists on this host. */
@@ -228,7 +239,7 @@ export function createDockerDriver({ network = '', proxyUrl = '', docker = 'dock
 
   /** Unpack a tar stream (write it to stdin) into a volume, creating the volume if needed. */
   function importVolume(id, part, image) {
-    return spawn(docker, volumeHelperArgs(id, part, image, 'import'));
+    return start(id, volumeHelperArgs(id, part, image, 'import'));
   }
 
   /** True when the project's container exists and is running. */
